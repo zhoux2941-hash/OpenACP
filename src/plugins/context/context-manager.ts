@@ -102,8 +102,8 @@ export class ContextManager {
    * Build a context block for injection into an agent prompt.
    *
    * Tries each registered provider in order. Results are cached by (repoPath + queryKey)
-   * to avoid redundant disk reads. Pass `options.noCache = true` when the caller knows
-   * the history just changed (e.g. immediately after an agent switch + flush).
+   * to avoid redundant disk reads. Pass `options.noCache = true` to skip the cache on
+   * read (the fresh result is still written back so subsequent callers get current data).
    */
   async buildContext(query: ContextQuery, options?: ContextOptions): Promise<ContextResult | null> {
     const queryKey = `${query.type}:${query.value}:${options?.limit ?? ""}:${options?.maxTokens ?? ""}:${options?.labelAgent ?? ""}`;
@@ -117,9 +117,10 @@ export class ContextManager {
       if (!(await provider.isAvailable(query.repoPath))) continue;
       const result = await provider.buildContext(query, options);
       if (result && result.markdown) {
-        if (!options?.noCache) {
-          this.cache.set(query.repoPath, queryKey, result);
-        }
+        // Always update the cache — even when noCache is set (skip-read-only).
+        // This ensures that after an agent switch the fresh result replaces any
+        // stale entry so subsequent non-noCache callers get current data.
+        this.cache.set(query.repoPath, queryKey, result);
         return result;
       }
     }

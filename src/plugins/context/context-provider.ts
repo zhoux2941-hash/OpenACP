@@ -35,7 +35,9 @@ export interface ContextOptions {
   limit?: number;
   /** When true, insert `## [agentName]` headers at agent boundaries in merged history */
   labelAgent?: boolean;
-  /** When true, skip the context cache (use for live switches where history just changed) */
+  /** When true, skip the context cache on read but still write the fresh result back.
+   *  Use for live switches where history just changed — the write ensures subsequent
+   *  non-noCache callers see the updated context instead of a stale entry. */
   noCache?: boolean;
 }
 

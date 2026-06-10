@@ -649,5 +649,68 @@ describe("HistoryRecorder", () => {
       await recorder.flush("nonexistent");
       expect(store.write).not.toHaveBeenCalled();
     });
+
+    it("waits for in-flight debounce write before writing", async () => {
+      vi.useFakeTimers();
+
+      // Control when the debounce write resolves
+      let resolveDebounceWrite!: () => void;
+      const debounceWritePromise = new Promise<void>(r => { resolveDebounceWrite = r; });
+      store.write.mockReturnValueOnce(debounceWritePromise);
+
+      recorder.onBeforePrompt("s1", "hello", undefined);
+      recorder.onAfterEvent("s1", { type: "text", content: "data" } as AgentEvent);
+
+      // Fire the debounce timer — starts a write that hangs on our promise
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(store.write).toHaveBeenCalledTimes(1);
+
+      // Start flush while debounce write is still pending
+      const flushPromise = recorder.flush("s1");
+
+      // Flush should not have written yet — it's waiting for the pending write
+      expect(store.write).toHaveBeenCalledTimes(1);
+
+      // Resolve the debounce write
+      resolveDebounceWrite();
+      await flushPromise;
+
+      // Now flush should have completed its own write
+      expect(store.write).toHaveBeenCalledTimes(2);
+      vi.useRealTimers();
+    });
+
+    it("flush write is the last write even when debounce fires just before", async () => {
+      vi.useFakeTimers();
+
+      const writeOrder: string[] = [];
+      let resolveDebounceWrite!: () => void;
+      const debounceWritePromise = new Promise<void>(r => { resolveDebounceWrite = r; });
+
+      store.write
+        .mockImplementationOnce(async () => {
+          // Debounce write — will hang until resolved
+          await debounceWritePromise;
+          writeOrder.push("debounce");
+        })
+        .mockImplementationOnce(async () => {
+          writeOrder.push("flush");
+        });
+
+      recorder.onBeforePrompt("s1", "hello", undefined);
+      recorder.onAfterEvent("s1", { type: "text", content: "partial" } as AgentEvent);
+
+      // Fire debounce
+      await vi.advanceTimersByTimeAsync(2000);
+
+      // Start flush (will await pending debounce write)
+      const flushPromise = recorder.flush("s1");
+      resolveDebounceWrite();
+      await flushPromise;
+
+      // Flush write must come after debounce write
+      expect(writeOrder).toEqual(["debounce", "flush"]);
+      vi.useRealTimers();
+    });
   });
 });

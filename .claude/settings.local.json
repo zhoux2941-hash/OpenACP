@@ -1,0 +1,15 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(npx vitest:*)",
+      "Bash(pnpm install:*)",
+      "Bash(where npm:*)",
+      "Bash(command -v npx)",
+      "Bash(npm --prefix D:L1my-worktreesrepo-20opus-bench-repo-20-opus-20260610-212604 ls vitest)",
+      "Bash(ls \"D:\\\\L1\\\\my-worktrees\\\\repo-20\\\\opus-bench-repo-20-opus-20260610-212604\"/*.lock*)",
+      "Bash(corepack enable:*)",
+      "Bash(npm root:*)",
+      "Bash(npm install:*)"
+    ]
+  }
+}

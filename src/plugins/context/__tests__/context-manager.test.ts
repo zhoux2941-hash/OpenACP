@@ -211,6 +211,45 @@ describe("ContextManager", () => {
         result
       );
     });
+
+    it("noCache skips cache read but still writes result to cache", async () => {
+      const staleResult: ContextResult = {
+        markdown: "# Stale",
+        tokenEstimate: 50,
+        sessionCount: 1,
+        totalTurns: 1,
+        mode: "full",
+        truncated: false,
+        timeRange: { start: "", end: "" },
+      };
+      mockCacheGet.mockReturnValue(staleResult);
+
+      const freshResult: ContextResult = {
+        markdown: "# Fresh",
+        tokenEstimate: 200,
+        sessionCount: 1,
+        totalTurns: 3,
+        mode: "full",
+        truncated: false,
+        timeRange: { start: "", end: "" },
+      };
+      const provider = makeProvider("entire", true, freshResult);
+      manager.register(provider);
+
+      const result = await manager.buildContext(query, { noCache: true });
+
+      // Should get fresh result, not stale cache
+      expect(result).toEqual(freshResult);
+      expect(provider.buildContext).toHaveBeenCalled();
+      // Cache read must NOT have been consulted
+      expect(mockCacheGet).not.toHaveBeenCalled();
+      // Fresh result must still be written to cache
+      expect(mockCacheSet).toHaveBeenCalledWith(
+        query.repoPath,
+        expect.any(String),
+        freshResult
+      );
+    });
   });
 
   describe("register", () => {

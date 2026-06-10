@@ -96,6 +96,10 @@ const DEBOUNCE_MS = 2000;
 export class HistoryRecorder {
   private states = new Map<string, RecorderState>();
   private debounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  // Tracks in-flight debounce writes so flush()/onTurnEnd() can wait for them
+  // before writing, preventing a late-completing debounce from overwriting
+  // the authoritative flush data.
+  private pendingWrites = new Map<string, Promise<void>>();
 
   constructor(private readonly store: HistoryStore) {}
 
@@ -296,6 +300,10 @@ export class HistoryRecorder {
     const state = this.states.get(sessionId);
     if (!state) return;
     this.cancelDebounce(sessionId);
+    // Wait for any in-flight debounce write to finish before we write the
+    // authoritative final state — otherwise the debounce write could complete
+    // after ours and overwrite it with a stale snapshot.
+    await this.awaitPendingWrite(sessionId);
     if (state.currentAssistantTurn) {
       // Turn still in-progress — finalize it
       state.currentAssistantTurn.stopReason = stopReason;
@@ -318,6 +326,7 @@ export class HistoryRecorder {
     const state = this.states.get(sessionId);
     if (!state) return;
     this.cancelDebounce(sessionId);
+    await this.awaitPendingWrite(sessionId);
     if (state.currentAssistantTurn) {
       state.currentAssistantTurn.stopReason = "interrupted";
       state.currentAssistantTurn = null;
@@ -328,6 +337,7 @@ export class HistoryRecorder {
 
   finalize(sessionId: string): void {
     this.cancelDebounce(sessionId);
+    this.pendingWrites.delete(sessionId);
     this.states.delete(sessionId);
   }
 
@@ -341,6 +351,9 @@ export class HistoryRecorder {
     const state = this.states.get(sessionId);
     if (!state) return;
     this.cancelDebounce(sessionId);
+    // Wait for any in-flight debounce write so it cannot overwrite our
+    // authoritative flush after we return.
+    await this.awaitPendingWrite(sessionId);
     if (state.currentAssistantTurn) {
       state.currentAssistantTurn.stopReason = "interrupted";
       state.currentAssistantTurn = null;
@@ -358,7 +371,14 @@ export class HistoryRecorder {
     if (!state) return;
     const timer = setTimeout(() => {
       this.debounceTimers.delete(sessionId);
-      this.store.write(state.history).catch(() => {});
+      const writePromise = this.store.write(state.history).catch(() => {}).then(() => {
+        // Only clean up if this is still the tracked promise (a newer debounce
+        // may have replaced it).
+        if (this.pendingWrites.get(sessionId) === writePromise) {
+          this.pendingWrites.delete(sessionId);
+        }
+      });
+      this.pendingWrites.set(sessionId, writePromise);
     }, DEBOUNCE_MS);
     this.debounceTimers.set(sessionId, timer);
   }
@@ -369,6 +389,12 @@ export class HistoryRecorder {
       clearTimeout(timer);
       this.debounceTimers.delete(sessionId);
     }
+  }
+
+  /** Await any in-flight debounce write for this session. */
+  private async awaitPendingWrite(sessionId: string): Promise<void> {
+    const pending = this.pendingWrites.get(sessionId);
+    if (pending) await pending;
   }
 
   // Search backwards so we match the most recent tool call with this ID first,
