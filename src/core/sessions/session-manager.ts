@@ -3,7 +3,7 @@ import { Session } from "./session.js";
 import type { SessionStore } from "./session-store.js";
 import type { EventBus } from "../event-bus.js";
 import type { MiddlewareChain } from "../plugin/middleware-chain.js";
-import type { SessionStatus, ConfigOption, AgentCapabilities } from "../types.js";
+import type { SessionRecord, SessionStatus, ConfigOption, AgentCapabilities } from "../types.js";
 import { Hook, BusEvent } from "../events.js";
 
 /** Flattened view of a session for API consumers — merges live state with stored record. */
@@ -22,6 +22,8 @@ export interface SessionSummary {
   configOptions?: ConfigOption[];
   capabilities: AgentCapabilities | null;
   isLive: boolean;
+  threadId: string | null;
+  agentSessionId: string;
 }
 
 /**
@@ -124,7 +126,7 @@ export class SessionManager {
   /** Look up the persisted SessionRecord by the agent's internal session ID. */
   getRecordByAgentSessionId(
     agentSessionId: string,
-  ): import("../types.js").SessionRecord | undefined {
+  ): SessionRecord | undefined {
     return this.store?.findByAgentSessionId(agentSessionId);
   }
 
@@ -132,7 +134,7 @@ export class SessionManager {
   getRecordByThread(
     channelId: string,
     threadId: string,
-  ): import("../types.js").SessionRecord | undefined {
+  ): SessionRecord | undefined {
     return this.store?.findByPlatform(
       channelId,
       (p) => String(p.topicId) === threadId || p.threadId === threadId,
@@ -151,7 +153,7 @@ export class SessionManager {
    */
   async patchRecord(
     sessionId: string,
-    patch: Partial<import("../types.js").SessionRecord>,
+    patch: Partial<SessionRecord>,
     options?: { immediate?: boolean },
   ): Promise<void> {
     if (!this.store) return;
@@ -163,7 +165,7 @@ export class SessionManager {
       await this.store.save({ ...record, ...patch });
     } else if (patch.sessionId) {
       // Initial save — treat patch as full record
-      await this.store.save(patch as import("../types.js").SessionRecord);
+      await this.store.save(patch as SessionRecord);
     }
     if (options?.immediate) {
       this.store.flush();
@@ -173,8 +175,101 @@ export class SessionManager {
   /** Retrieve the persisted SessionRecord for a given session ID. Returns undefined if no store or record not found. */
   getSessionRecord(
     sessionId: string,
-  ): import("../types.js").SessionRecord | undefined {
+  ): SessionRecord | undefined {
     return this.store?.get(sessionId);
+  }
+
+  /**
+   * Extract the primary thread ID from a persisted SessionRecord.
+   * Checks the multi-adapter `platforms` map first, then falls back to the legacy `platform` field.
+   */
+  private extractThreadId(record: SessionRecord): string | null {
+    const platformData = record.platforms?.[record.channelId] as Record<string, unknown> | undefined;
+    if (platformData) {
+      const tid = record.channelId === "telegram"
+        ? String(platformData.topicId ?? "")
+        : String(platformData.threadId ?? "");
+      if (tid) return tid;
+    }
+    const p = record.platform as { topicId?: number; threadId?: string } | undefined;
+    return p?.topicId ? String(p.topicId) : p?.threadId ?? null;
+  }
+
+  /**
+   * Build a unified SessionSummary from a live Session and/or a persisted SessionRecord.
+   * When a live session exists, real-time state (queueDepth, threadId, etc.) takes precedence.
+   */
+  private buildSessionView(live: Session | undefined, record: SessionRecord): SessionSummary {
+    if (live) {
+      return {
+        id: live.id,
+        agent: live.agentName,
+        status: live.status,
+        name: live.name ?? null,
+        workspace: live.workingDirectory,
+        channelId: live.channelId,
+        createdAt: live.createdAt.toISOString(),
+        lastActiveAt: record.lastActiveAt ?? null,
+        dangerousMode: live.clientOverrides.bypassPermissions ?? false,
+        queueDepth: live.queueDepth,
+        promptRunning: live.promptRunning,
+        configOptions: live.configOptions?.length ? live.configOptions : undefined,
+        capabilities: live.agentCapabilities ?? null,
+        isLive: true,
+        threadId: live.threadId ?? null,
+        agentSessionId: live.agentSessionId,
+      };
+    }
+    return {
+      id: record.sessionId,
+      agent: record.agentName,
+      status: record.status,
+      name: record.name ?? null,
+      workspace: record.workingDir,
+      channelId: record.channelId,
+      createdAt: record.createdAt,
+      lastActiveAt: record.lastActiveAt ?? null,
+      dangerousMode: record.clientOverrides?.bypassPermissions ?? false,
+      queueDepth: 0,
+      promptRunning: false,
+      configOptions: record.acpState?.configOptions?.length ? record.acpState.configOptions : undefined,
+      capabilities: record.acpState?.agentCapabilities ?? null,
+      isLive: false,
+      threadId: this.extractThreadId(record),
+      agentSessionId: record.agentSessionId,
+    };
+  }
+
+  /**
+   * Get a unified SessionSummary for a single session by ID.
+   * Checks live sessions first, then falls back to the store. Returns null if not found.
+   */
+  getSessionDetail(sessionId: string): SessionSummary | null {
+    const live = this.sessions.get(sessionId);
+    const record = this.store?.get(sessionId);
+    if (!live && !record) return null;
+    // If we have a live session but no record yet (store not configured), build a synthetic record
+    if (live && !record) {
+      return {
+        id: live.id,
+        agent: live.agentName,
+        status: live.status,
+        name: live.name ?? null,
+        workspace: live.workingDirectory,
+        channelId: live.channelId,
+        createdAt: live.createdAt.toISOString(),
+        lastActiveAt: null,
+        dangerousMode: live.clientOverrides.bypassPermissions ?? false,
+        queueDepth: live.queueDepth,
+        promptRunning: live.promptRunning,
+        configOptions: live.configOptions?.length ? live.configOptions : undefined,
+        capabilities: live.agentCapabilities ?? null,
+        isLive: true,
+        threadId: live.threadId ?? null,
+        agentSessionId: live.agentSessionId,
+      };
+    }
+    return this.buildSessionView(live, record!);
   }
 
   /** Cancel a session: abort in-flight prompt, transition to cancelled, destroy agent, and persist. */
@@ -223,40 +318,7 @@ export class SessionManager {
       if (channelId) records = records.filter((r) => r.channelId === channelId);
       return records.map((record) => {
         const live = this.sessions.get(record.sessionId);
-        if (live) {
-          return {
-            id: live.id,
-            agent: live.agentName,
-            status: live.status,
-            name: live.name ?? null,
-            workspace: live.workingDirectory,
-            channelId: live.channelId,
-            createdAt: live.createdAt.toISOString(),
-            lastActiveAt: record.lastActiveAt ?? null,
-            dangerousMode: live.clientOverrides.bypassPermissions ?? false,
-            queueDepth: live.queueDepth,
-            promptRunning: live.promptRunning,
-            configOptions: live.configOptions?.length ? live.configOptions : undefined,
-            capabilities: live.agentCapabilities ?? null,
-            isLive: true,
-          };
-        }
-        return {
-          id: record.sessionId,
-          agent: record.agentName,
-          status: record.status,
-          name: record.name ?? null,
-          workspace: record.workingDir,
-          channelId: record.channelId,
-          createdAt: record.createdAt,
-          lastActiveAt: record.lastActiveAt ?? null,
-          dangerousMode: record.clientOverrides?.bypassPermissions ?? false,
-          queueDepth: 0,
-          promptRunning: false,
-          configOptions: record.acpState?.configOptions,
-          capabilities: record.acpState?.agentCapabilities ?? null,
-          isLive: false,
-        };
+        return this.buildSessionView(live, record);
       });
     }
 
@@ -278,13 +340,15 @@ export class SessionManager {
       configOptions: s.configOptions?.length ? s.configOptions : undefined,
       capabilities: s.agentCapabilities ?? null,
       isLive: true,
+      threadId: s.threadId ?? null,
+      agentSessionId: s.agentSessionId,
     }));
   }
 
   /** List all stored SessionRecords, optionally filtered by status. Excludes assistant sessions. */
   listRecords(filter?: {
     statuses?: string[];
-  }): import("../types.js").SessionRecord[] {
+  }): SessionRecord[] {
     if (!this.store) return [];
     let records = this.store.list().filter(r => !r.isAssistant);
     if (filter?.statuses?.length) {

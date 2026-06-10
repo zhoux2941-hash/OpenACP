@@ -11,27 +11,21 @@ export interface SessionSummary {
   status: SessionStatus;
   name: string | null;
   workspace: string;
-  createdAt: string;
-  dangerousMode: boolean;
-  queueDepth: number;
-  promptRunning: boolean;
-  lastActiveAt: string | null;
-}
-
-export interface SessionDetail {
-  id: string;
-  agent: string;
-  status: SessionStatus;
-  name: string | null;
-  workspace: string;
-  createdAt: string;
-  dangerousMode: boolean;
-  queueDepth: number;
-  promptRunning: boolean;
-  threadId: string;
   channelId: string;
+  createdAt: string;
+  lastActiveAt: string | null;
+  dangerousMode: boolean;
+  queueDepth: number;
+  promptRunning: boolean;
+  configOptions?: unknown[];
+  capabilities?: Record<string, unknown> | null;
+  isLive: boolean;
+  threadId: string | null;
   agentSessionId: string;
 }
+
+/** @deprecated Use SessionSummary — list and detail now share the same shape. */
+export type SessionDetail = SessionSummary;
 
 export interface AgentInfo {
   name: string;

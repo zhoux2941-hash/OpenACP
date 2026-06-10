@@ -32,6 +32,7 @@ describe("ApiServer", () => {
       patchRecord: vi.fn(),
       cancelSession: vi.fn(),
       getSessionRecord: vi.fn(() => null),
+      getSessionDetail: vi.fn(() => null),
     },
     agentManager: {
       getAvailableAgents: vi.fn(() => []),
@@ -253,6 +254,24 @@ describe("ApiServer", () => {
       agentInstance: mockAgentInstance,
     };
     mockCore.createSession.mockResolvedValueOnce(mockSession);
+    mockCore.sessionManager.getSessionDetail.mockReturnValueOnce({
+      id: "abc123",
+      agent: "claude",
+      status: "initializing",
+      name: null,
+      workspace: "/tmp/ws",
+      channelId: "api",
+      createdAt: new Date().toISOString(),
+      lastActiveAt: null,
+      dangerousMode: false,
+      queueDepth: 0,
+      promptRunning: false,
+      configOptions: undefined,
+      capabilities: null,
+      isLive: true,
+      threadId: null,
+      agentSessionId: "",
+    });
     const port = await startServer();
 
     const res = await apiFetch(port, "/api/v1/sessions", {
@@ -264,9 +283,9 @@ describe("ApiServer", () => {
     expect(res.status).toBe(200);
     const data = await res.json();
     expect(data.sessionId).toBe("abc123");
-    expect(data.agent).toBe("claude");
-    expect(data.status).toBe("initializing");
-    expect(data.workspace).toBe("/tmp/ws");
+    expect(data.session.agent).toBe("claude");
+    expect(data.session.status).toBe("initializing");
+    expect(data.session.workspace).toBe("/tmp/ws");
     expect(mockCore.createSession).toHaveBeenCalledWith(
       expect.objectContaining({ channelId: "api", agentName: "claude" }),
     );
@@ -283,6 +302,24 @@ describe("ApiServer", () => {
       agentInstance: { onPermissionRequest: vi.fn() },
     };
     mockCore.createSession.mockResolvedValueOnce(mockSession);
+    mockCore.sessionManager.getSessionDetail.mockReturnValueOnce({
+      id: "def456",
+      agent: "claude",
+      status: "initializing",
+      name: null,
+      workspace: "/tmp/ws",
+      channelId: "api",
+      createdAt: new Date().toISOString(),
+      lastActiveAt: null,
+      dangerousMode: false,
+      queueDepth: 0,
+      promptRunning: false,
+      configOptions: undefined,
+      capabilities: null,
+      isLive: true,
+      threadId: null,
+      agentSessionId: "",
+    });
     const port = await startServer();
 
     const res = await apiFetch(port, "/api/v1/sessions", { method: "POST" });
@@ -743,21 +780,24 @@ describe("ApiServer", () => {
 
   it("GET /api/sessions/:id returns full session details", async () => {
     const createdAt = new Date("2026-03-21T10:00:00Z");
-    const mockSession = {
+    mockCore.sessionManager.getSessionDetail.mockReturnValueOnce({
       id: "abc123",
-      agentName: "claude",
+      agent: "claude",
       status: "active",
       name: "Fix bug",
-      workingDirectory: "/tmp/ws",
-      createdAt,
-      clientOverrides: { bypassPermissions: false },
+      workspace: "/tmp/ws",
+      createdAt: createdAt.toISOString(),
+      lastActiveAt: null,
+      dangerousMode: false,
       queueDepth: 2,
       promptRunning: true,
       threadId: "thread-1",
       channelId: "telegram",
       agentSessionId: "agent-sess-1",
-    };
-    mockCore.sessionManager.getSession.mockReturnValueOnce(mockSession);
+      configOptions: undefined,
+      capabilities: null,
+      isLive: true,
+    });
     const port = await startServer();
 
     const res = await apiFetch(port, "/api/v1/sessions/abc123");

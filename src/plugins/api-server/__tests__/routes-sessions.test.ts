@@ -55,10 +55,30 @@ function createMockDeps(overrides: Partial<RouteDeps> = {}): RouteDeps {
         configOptions: undefined,
         capabilities: null,
         isLive: true,
+        threadId: 'thread-1',
+        agentSessionId: 'agent-sess-1',
       },
     ]),
     getSession: vi.fn().mockReturnValue(mockSession),
     getSessionRecord: vi.fn().mockReturnValue({ lastActiveAt: '2026-01-01T00:00:00Z' }),
+    getSessionDetail: vi.fn().mockReturnValue({
+      id: 'sess-1',
+      agent: 'claude',
+      status: 'active',
+      name: 'Test Session',
+      workspace: '/tmp/test',
+      channelId: 'api',
+      createdAt: '2026-01-01T00:00:00Z',
+      lastActiveAt: '2026-01-01T00:00:00Z',
+      dangerousMode: false,
+      queueDepth: 0,
+      promptRunning: false,
+      configOptions: undefined,
+      capabilities: null,
+      isLive: true,
+      threadId: 'thread-1',
+      agentSessionId: 'agent-sess-1',
+    }),
     cancelSession: vi.fn().mockResolvedValue(undefined),
     patchRecord: vi.fn().mockResolvedValue(undefined),
   };
@@ -191,6 +211,7 @@ describe('session routes', () => {
     it('returns 404 for unknown session', async () => {
       (deps.core.sessionManager.getSession as any).mockReturnValue(null);
       (deps.core.sessionManager.getSessionRecord as any).mockReturnValue(null);
+      (deps.core.sessionManager.getSessionDetail as any).mockReturnValue(null);
 
       const response = await app.inject({
         method: 'GET',

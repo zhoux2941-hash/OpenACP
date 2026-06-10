@@ -64,52 +64,11 @@ export async function sessionRoutes(
     async (request) => {
       const { sessionId } = SessionIdParamSchema.parse(request.params);
       const id = decodeURIComponent(sessionId);
-      const session = deps.core.sessionManager.getSession(id);
-
-      if (session) {
-        return {
-          session: {
-            id: session.id,
-            agent: session.agentName,
-            status: session.status,
-            name: session.name ?? null,
-            workspace: session.workingDirectory,
-            createdAt: session.createdAt.toISOString(),
-            dangerousMode: session.clientOverrides.bypassPermissions ?? false,
-            queueDepth: session.queueDepth,
-            promptRunning: session.promptRunning,
-            threadId: session.threadId,
-            channelId: session.channelId,
-            agentSessionId: session.agentSessionId,
-            configOptions: session.configOptions?.length ? session.configOptions : undefined,
-            capabilities: session.agentCapabilities ?? null,
-          },
-        };
-      }
-
-      // Fallback: serve from persisted record without resuming the agent
-      const record = deps.core.sessionManager.getSessionRecord(id);
-      if (!record) {
+      const detail = deps.core.sessionManager.getSessionDetail(id);
+      if (!detail) {
         throw new NotFoundError('SESSION_NOT_FOUND', `Session "${id}" not found`);
       }
-      return {
-        session: {
-          id: record.sessionId,
-          agent: record.agentName,
-          status: record.status,
-          name: record.name ?? null,
-          workspace: record.workingDir,
-          createdAt: record.createdAt,
-          dangerousMode: record.clientOverrides?.bypassPermissions ?? false,
-          queueDepth: 0,
-          promptRunning: false,
-          threadId: null,
-          channelId: record.channelId,
-          agentSessionId: record.agentSessionId,
-          configOptions: record.acpState?.configOptions?.length ? record.acpState.configOptions : undefined,
-          capabilities: record.acpState?.agentCapabilities ?? null,
-        },
-      };
+      return { session: detail };
     },
   );
 
@@ -172,13 +131,11 @@ export async function sessionRoutes(
       createThread: !!adapter,
     });
 
+    const detail = deps.core.sessionManager.getSessionDetail(session.id);
     return {
+      session: detail,
+      // Top-level alias for backward compat with clients that read sessionId from the create response
       sessionId: session.id,
-      agent: session.agentName,
-      status: session.status,
-      workspace: session.workingDirectory,
-      channelId: session.channelId,
-      threadId: session.threadId ?? null,
     };
   });
 
