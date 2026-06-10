@@ -226,10 +226,12 @@ export class IdentityServiceImpl implements IdentityService {
     await this.store.putIdentity(record)
     await this.store.setSourceIndex(identity.source, identity.platformId, identityId)
 
-    // Add to user's identity list
+    // Add to user's identity list (guard against duplicates from retried calls)
     const updatedUser: UserRecord = {
       ...user,
-      identities: [...user.identities, identityId],
+      identities: user.identities.includes(identityId)
+        ? user.identities
+        : [...user.identities, identityId],
       updatedAt: now,
     }
     await this.store.putUser(updatedUser)

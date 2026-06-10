@@ -42,6 +42,37 @@ function createIdentityPlugin(): OpenACPPlugin {
 
       ctx.registerService('identity', service)
 
+      // ─── TokenStore sync ───
+      // Hoist tokenStore lookup so event subscriptions work even without api-server routes.
+      const tokenStore = ctx.getService<{
+        getUserId(id: string): string | undefined
+        setUserId(id: string, uid: string): void
+        getByIdentitySecret(secret: string): { id: string } | undefined
+        reassignUserId(fromUserId: string, toUserId: string): void
+      }>('token-store')
+
+      // When users are merged, update all tokens pointing to the deleted user
+      // so they reference the surviving user instead. Without this, tokens for
+      // the merged user would resolve to a deleted userId — causing ghost references,
+      // duplicate user creation on next /setup, and inconsistent /auth/me responses.
+      if (tokenStore) {
+        ctx.on('identity:userMerged', (data: unknown) => {
+          const { keptUserId, mergedUserId } = data as { keptUserId: string; mergedUserId: string }
+          tokenStore.reassignUserId(mergedUserId, keptUserId)
+        })
+
+        // When an api: identity is unlinked (split off to a new user), update the
+        // token to point to the new user. Only api:{tokenId} identities have a
+        // corresponding tokenStore entry — adapter identities are not token-backed.
+        ctx.on('identity:unlinked', (data: unknown) => {
+          const { identityId, newUserId } = data as { identityId: string; newUserId: string }
+          if (identityId.startsWith('api:')) {
+            const tokenId = identityId.slice(4)
+            tokenStore.setUserId(tokenId, newUserId)
+          }
+        })
+      }
+
       // Auto-registration runs at priority 110 — after security (100) rejects blocked users
       ctx.registerMiddleware(Hook.MESSAGE_INCOMING, {
         priority: 110,
@@ -92,11 +123,6 @@ function createIdentityPlugin(): OpenACPPlugin {
       // Uses optional chaining so the identity plugin boots fine without api-server.
       const apiServer = ctx.getService<{ registerPlugin(prefix: string, plugin: any, opts?: any): void }>('api-server')
       if (apiServer) {
-        const tokenStore = ctx.getService<{
-          getUserId(id: string): string | undefined
-          setUserId(id: string, uid: string): void
-          getByIdentitySecret(secret: string): { id: string } | undefined
-        }>('token-store')
         const { registerIdentityRoutes } = await import('./routes/users.js')
         const { registerSetupRoutes } = await import('./routes/setup.js')
         apiServer.registerPlugin('/api/v1/identity', async (app: any) => {

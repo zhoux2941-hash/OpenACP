@@ -219,3 +219,94 @@ describe('auth routes', () => {
     });
   });
 });
+
+describe('GET /api/v1/auth/me — identity-aware', () => {
+  let server: Awaited<ReturnType<typeof createApiServer>> | null = null;
+  let tokenStore: TokenStore;
+  let tmpDir: string;
+  const knownUsers = new Map<string, { displayName: string }>();
+
+  beforeEach(async () => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'auth-me-identity-test-'));
+    const tokensFile = path.join(tmpDir, 'tokens.json');
+    tokenStore = new TokenStore(tokensFile);
+    await tokenStore.load();
+
+    server = await createApiServer({
+      port: 0,
+      host: '127.0.0.1',
+      getSecret: () => SECRET,
+      getJwtSecret: () => JWT_SECRET,
+      tokenStore,
+    });
+
+    server.registerPlugin('/api/v1/auth', async (app) => {
+      await authRoutes(app, {
+        tokenStore,
+        getJwtSecret: () => JWT_SECRET,
+        getIdentityService: () => ({
+          getUser: async (userId: string) => knownUsers.get(userId) as any,
+        }),
+      });
+    });
+
+    await server.app.ready();
+  });
+
+  afterEach(async () => {
+    if (server) {
+      await server.app.close();
+      server = null;
+    }
+    knownUsers.clear();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('returns claimed:true with displayName when user exists', async () => {
+    const stored = tokenStore.create({ role: 'member', name: 'linked', expire: '1h' });
+    tokenStore.setUserId(stored.id, 'u_alice');
+    knownUsers.set('u_alice', { displayName: 'Alice' });
+
+    const jwt = signToken(
+      { sub: stored.id, role: 'member', rfd: Date.now() / 1000 + 86400 },
+      JWT_SECRET,
+      '1h',
+    );
+
+    const response = await server!.app.inject({
+      method: 'GET',
+      url: '/api/v1/auth/me',
+      headers: { authorization: `Bearer ${jwt}` },
+    });
+
+    expect(response.statusCode).toBe(200);
+    const body = JSON.parse(response.body);
+    expect(body.claimed).toBe(true);
+    expect(body.userId).toBe('u_alice');
+    expect(body.displayName).toBe('Alice');
+  });
+
+  it('returns claimed:false when userId points to a deleted user (stale after merge)', async () => {
+    const stored = tokenStore.create({ role: 'member', name: 'stale', expire: '1h' });
+    tokenStore.setUserId(stored.id, 'u_deleted');
+    // knownUsers does NOT have 'u_deleted' — simulates deleted user after merge
+
+    const jwt = signToken(
+      { sub: stored.id, role: 'member', rfd: Date.now() / 1000 + 86400 },
+      JWT_SECRET,
+      '1h',
+    );
+
+    const response = await server!.app.inject({
+      method: 'GET',
+      url: '/api/v1/auth/me',
+      headers: { authorization: `Bearer ${jwt}` },
+    });
+
+    expect(response.statusCode).toBe(200);
+    const body = JSON.parse(response.body);
+    expect(body.claimed).toBe(false);
+    expect(body.userId).toBeNull();
+    expect(body.displayName).toBeNull();
+  });
+});

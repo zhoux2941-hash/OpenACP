@@ -217,6 +217,17 @@ describe('IdentityServiceImpl', () => {
       expect(fetched?.identities).toContain(identity.identityId)
     })
 
+    it('does not duplicate existing identity in user.identities', async () => {
+      const { user } = await service.createUserWithIdentity({ displayName: 'Alice', source: 'telegram', platformId: '1' })
+      // Call createIdentity twice with the same source/platformId
+      await service.createIdentity(user.userId, { source: 'discord', platformId: '42' })
+      await service.createIdentity(user.userId, { source: 'discord', platformId: '42' })
+
+      const fetched = await service.getUser(user.userId)
+      const discordEntries = fetched?.identities.filter((id) => id === 'discord:42')
+      expect(discordEntries).toHaveLength(1)
+    })
+
     it('throws for unknown userId', async () => {
       await expect(service.createIdentity('u_ghost', { source: 'discord', platformId: '1' })).rejects.toThrow('User not found')
     })

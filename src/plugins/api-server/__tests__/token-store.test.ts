@@ -83,4 +83,37 @@ describe('TokenStore', () => {
     store.cleanup();
     expect(store.get(token.id)).toBeUndefined();
   });
+
+  // ─── userId management ───
+
+  it('setUserId / getUserId associates token with a user', () => {
+    const token = store.create({ role: 'member', name: 'uid-test', expire: '1h' });
+    expect(store.getUserId(token.id)).toBeUndefined();
+    store.setUserId(token.id, 'u_alice');
+    expect(store.getUserId(token.id)).toBe('u_alice');
+  });
+
+  it('reassignUserId updates all tokens pointing to the old userId', () => {
+    const tok1 = store.create({ role: 'member', name: 'tok1', expire: '1h' });
+    const tok2 = store.create({ role: 'member', name: 'tok2', expire: '1h' });
+    const tok3 = store.create({ role: 'member', name: 'tok3', expire: '1h' });
+    store.setUserId(tok1.id, 'u_bob');
+    store.setUserId(tok2.id, 'u_bob');
+    store.setUserId(tok3.id, 'u_alice');
+
+    store.reassignUserId('u_bob', 'u_alice');
+
+    expect(store.getUserId(tok1.id)).toBe('u_alice');
+    expect(store.getUserId(tok2.id)).toBe('u_alice');
+    expect(store.getUserId(tok3.id)).toBe('u_alice');
+  });
+
+  it('reassignUserId is a no-op when no tokens match', () => {
+    const tok = store.create({ role: 'member', name: 'nomatch', expire: '1h' });
+    store.setUserId(tok.id, 'u_alice');
+
+    store.reassignUserId('u_nonexistent', 'u_bob');
+
+    expect(store.getUserId(tok.id)).toBe('u_alice');
+  });
 });

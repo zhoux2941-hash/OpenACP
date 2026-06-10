@@ -152,14 +152,22 @@ export async function authRoutes(
   // Identity fields are optional — callers must not assume they are always present.
   app.get('/me', async (request) => {
     const { auth } = request;
-    const userId = auth.tokenId ? deps.tokenStore.getUserId(auth.tokenId) : undefined;
+    const rawUserId = auth.tokenId ? deps.tokenStore.getUserId(auth.tokenId) : undefined;
 
     let displayName: string | null = null;
-    if (userId && deps.getIdentityService) {
+    let resolvedUserId: string | null = rawUserId ?? null;
+
+    if (rawUserId && deps.getIdentityService) {
       const identityService = deps.getIdentityService();
       if (identityService) {
-        const user = await identityService.getUser(userId);
-        displayName = user?.displayName ?? null;
+        const user = await identityService.getUser(rawUserId);
+        if (user) {
+          displayName = user.displayName;
+        } else {
+          // User was deleted (e.g., merged into another account).
+          // Don't report as "claimed" — the userId is stale.
+          resolvedUserId = null;
+        }
       }
     }
 
@@ -168,9 +176,9 @@ export async function authRoutes(
       tokenId: auth.tokenId,
       role: auth.role,
       scopes: auth.scopes,
-      userId: userId ?? null,
+      userId: resolvedUserId,
       displayName,
-      claimed: !!userId,
+      claimed: !!resolvedUserId,
     };
   });
 

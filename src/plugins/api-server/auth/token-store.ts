@@ -206,6 +206,25 @@ export class TokenStore {
   }
 
   /**
+   * Reassigns all tokens pointing to `fromUserId` so they point to `toUserId`.
+   *
+   * Called when a user is merged into another (identity:userMerged): the merged
+   * user's record is deleted, so any tokens still referencing it would become
+   * stale — leading to ghost references, duplicate user creation on next setup,
+   * and inconsistent /auth/me responses.
+   */
+  reassignUserId(fromUserId: string, toUserId: string): void {
+    let changed = false;
+    for (const token of this.tokens.values()) {
+      if (token.userId === fromUserId) {
+        token.userId = toUserId;
+        changed = true;
+      }
+    }
+    if (changed) this.scheduleSave();
+  }
+
+  /**
    * Looks up a non-revoked token by its identity secret.
    *
    * Used by the identity re-link flow: the App sends the old token's identitySecret

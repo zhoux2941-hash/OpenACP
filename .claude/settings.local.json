@@ -1,0 +1,15 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(npx tsc:*)",
+      "Bash(pnpm build:*)",
+      "Bash(pnpm test:*)",
+      "Bash(where.exe pnpm:*)",
+      "Bash(corepack enable:*)",
+      "Bash(npm install:*)",
+      "Read(//d/L1/repos/repo-19/**)",
+      "Read(//d/L1/repos/repo-19/node_modules/.bin/**)",
+      "Bash(npx vitest:*)"
+    ]
+  }
+}
