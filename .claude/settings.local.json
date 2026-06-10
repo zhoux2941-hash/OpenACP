@@ -1,0 +1,20 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(pnpm build:*)",
+      "Bash(npx tsc:*)",
+      "Bash(npm install:*)",
+      "Bash(ls node_modules/.bin/tsc*)",
+      "Bash(node node_modules/typescript/bin/tsc --noEmit)",
+      "Bash(node node_modules/typescript/bin/tsc --noEmit -p tsconfig.json)",
+      "Bash(node node_modules/vitest/vitest.mjs run src/core/agents/__tests__/agent-store.test.ts)",
+      "Bash(node node_modules/vitest/vitest.mjs run src/__tests__/session-store.test.ts src/__tests__/session-store-extended.test.ts src/core/sessions/__tests__/session-store-comprehensive.test.ts)",
+      "Bash(node node_modules/vitest/vitest.mjs run src/plugins/api-server/__tests__/token-store.test.ts src/core/plugin/__tests__/plugin-registry.test.ts src/core/instance/__tests__/instance-registry.test.ts)",
+      "Bash(node node_modules/vitest/vitest.mjs run src/core/plugin/__tests__/plugin-storage-session.test.ts src/plugins/tunnel/__tests__/tunnel-registry.test.ts src/plugins/context/history/__tests__/history-store.test.ts src/__tests__/viewer-store.test.ts)",
+      "Bash(node node_modules/vitest/vitest.mjs run src/plugins/tunnel/__tests__/tunnel-registry.test.ts)",
+      "Bash(node node_modules/vitest/vitest.mjs run)",
+      "Bash(node node_modules/vitest/vitest.mjs run src/plugins/api-server/__tests__/token-store.test.ts)",
+      "Bash(node:*)"
+    ]
+  }
+}

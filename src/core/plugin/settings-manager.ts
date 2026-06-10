@@ -1,7 +1,7 @@
-import fs from 'node:fs'
 import path from 'node:path'
 import type { SettingsAPI } from './types.js'
 import type { ZodSchema } from 'zod'
+import { readJsonSync, writeAtomicSync } from '../utils/atomic-file.js'
 
 /** Result of validating plugin settings against a Zod schema. */
 export interface ValidationResult {
@@ -31,15 +31,10 @@ export class SettingsManager {
     return new SettingsAPIImpl(settingsPath)
   }
 
-  /** Load a plugin's settings from disk. Returns empty object if file doesn't exist. */
+  /** Load a plugin's settings from disk. Backs up corrupt files and returns empty object. */
   async loadSettings(pluginName: string): Promise<Record<string, unknown>> {
     const settingsPath = this.getSettingsPath(pluginName)
-    try {
-      const content = fs.readFileSync(settingsPath, 'utf-8')
-      return JSON.parse(content)
-    } catch {
-      return {}
-    }
+    return readJsonSync(settingsPath, {} as Record<string, unknown>).data
   }
 
   /** Validate settings against a Zod schema. Returns valid if no schema is provided. */
@@ -89,20 +84,12 @@ class SettingsAPIImpl implements SettingsAPI {
 
   private readFile(): Record<string, unknown> {
     if (this.cache !== null) return this.cache
-    try {
-      const content = fs.readFileSync(this.settingsPath, 'utf-8')
-      this.cache = JSON.parse(content)
-      return this.cache!
-    } catch {
-      this.cache = {}
-      return this.cache
-    }
+    this.cache = readJsonSync(this.settingsPath, {} as Record<string, unknown>).data
+    return this.cache
   }
 
   private writeFile(data: Record<string, unknown>): void {
-    const dir = path.dirname(this.settingsPath)
-    fs.mkdirSync(dir, { recursive: true })
-    fs.writeFileSync(this.settingsPath, JSON.stringify(data, null, 2))
+    writeAtomicSync(this.settingsPath, JSON.stringify(data, null, 2))
     this.cache = data
   }
 

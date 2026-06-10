@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import type { PluginStorage } from './types.js'
+import { readJsonSync, writeAtomicSync } from '../utils/atomic-file.js'
 
 /**
  * File-backed key-value store for a single plugin.
@@ -24,16 +25,11 @@ export class PluginStorageImpl implements PluginStorage {
   }
 
   private readKv(): Record<string, unknown> {
-    try {
-      const raw = fs.readFileSync(this.kvPath, 'utf-8')
-      return JSON.parse(raw) as Record<string, unknown>
-    } catch {
-      return {}
-    }
+    return readJsonSync(this.kvPath, {} as Record<string, unknown>).data
   }
 
   private writeKv(data: Record<string, unknown>): void {
-    fs.writeFileSync(this.kvPath, JSON.stringify(data), 'utf-8')
+    writeAtomicSync(this.kvPath, JSON.stringify(data))
   }
 
   async get<T>(key: string): Promise<T | undefined> {

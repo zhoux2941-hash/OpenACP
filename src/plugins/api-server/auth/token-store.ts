@@ -1,5 +1,5 @@
-import { readFile, writeFile } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
+import { readJsonAsync, writeAtomic } from '../../../core/utils/atomic-file.js';
 import type { StoredToken, CreateTokenOpts, StoredCode, CreateCodeOpts } from './types.js';
 
 // After this window expires the token can no longer be refreshed and the user must re-authenticate.
@@ -50,35 +50,33 @@ export class TokenStore {
 
   /** Loads token and code state from disk. Safe to call at startup; missing file is not an error. */
   async load(): Promise<void> {
-    try {
-      const data = await readFile(this.filePath, 'utf-8');
-      let parsed: { tokens: StoredToken[]; codes?: StoredCode[] };
-      try {
-        parsed = JSON.parse(data) as { tokens: StoredToken[]; codes?: StoredCode[] };
-      } catch {
-        console.warn(`[TokenStore] Failed to parse ${this.filePath} — retaining existing tokens`);
-        return;
+    const empty = { tokens: [] as StoredToken[], codes: [] as StoredCode[] };
+    const result = await readJsonAsync<{ tokens: StoredToken[]; codes?: StoredCode[] }>(
+      this.filePath,
+      empty,
+      (d) => typeof d === 'object' && d !== null && Array.isArray((d as Record<string, unknown>).tokens),
+    );
+
+    // Corrupt file: retain existing in-memory tokens rather than wiping to empty.
+    // This preserves auth state across restarts when the file on disk is broken.
+    if (result.recovered) return;
+
+    const parsed = result.data;
+    this.tokens.clear();
+    let needsMigration = false;
+    for (const token of parsed.tokens) {
+      // Migrate tokens created before identitySecret was introduced
+      if (!token.identitySecret) {
+        token.identitySecret = randomBytes(16).toString('hex');
+        needsMigration = true;
       }
-      this.tokens.clear();
-      let needsMigration = false;
-      for (const token of parsed.tokens) {
-        // Migrate tokens created before identitySecret was introduced
-        if (!token.identitySecret) {
-          token.identitySecret = randomBytes(16).toString('hex');
-          needsMigration = true;
-        }
-        this.tokens.set(token.id, token);
-      }
-      // Persist migrated secrets so they survive the next restart
-      if (needsMigration) this.scheduleSave();
-      this.codes.clear();
-      for (const code of parsed.codes ?? []) {
-        this.codes.set(code.code, code);
-      }
-    } catch {
-      // File does not exist yet — start with empty store
-      this.tokens.clear();
-      this.codes.clear();
+      this.tokens.set(token.id, token);
+    }
+    // Persist migrated secrets so they survive the next restart
+    if (needsMigration) this.scheduleSave();
+    this.codes.clear();
+    for (const code of parsed.codes ?? []) {
+      this.codes.set(code.code, code);
     }
   }
 
@@ -87,7 +85,8 @@ export class TokenStore {
       tokens: Array.from(this.tokens.values()),
       codes: Array.from(this.codes.values()),
     };
-    await writeFile(this.filePath, JSON.stringify(data, null, 2), 'utf-8');
+    // Atomic write with restricted permissions — tokens.json contains JWT secrets
+    await writeAtomic(this.filePath, JSON.stringify(data, null, 2), 0o600);
   }
 
   /**

@@ -8,10 +8,10 @@
  */
 
 import * as fs from "node:fs";
-import * as path from "node:path";
 import { z } from "zod";
 import type { InstalledAgent } from "../types.js";
 import { createChildLogger } from "../utils/log.js";
+import { readJsonSync, writeAtomicSync, backupCorruptFile } from "../utils/atomic-file.js";
 
 const log = createChildLogger({ module: "agent-store" });
 
@@ -45,25 +45,22 @@ export class AgentStore {
     this.filePath = filePath;
   }
 
-  /** Load and validate the store from disk. Starts fresh if file is missing or invalid. */
+  /** Load and validate the store from disk. Backs up corrupt files and starts fresh. */
   load(): void {
-    if (!fs.existsSync(this.filePath)) {
-      this.data = { version: 1, installed: {} };
+    const defaultData: AgentStoreData = { version: 1, installed: {} };
+    const result = readJsonSync(this.filePath, defaultData);
+    if (result.recovered) {
+      this.data = defaultData;
       return;
     }
 
-    try {
-      const raw = JSON.parse(fs.readFileSync(this.filePath, "utf-8") as string);
-      const result = AgentStoreSchema.safeParse(raw);
-      if (result.success) {
-        this.data = result.data;
-      } else {
-        log.warn({ errors: result.error.issues }, "Invalid agents.json, starting fresh");
-        this.data = { version: 1, installed: {} };
-      }
-    } catch (err) {
-      log.warn({ err }, "Failed to read agents.json, starting fresh");
-      this.data = { version: 1, installed: {} };
+    const parsed = AgentStoreSchema.safeParse(result.data);
+    if (parsed.success) {
+      this.data = parsed.data;
+    } else {
+      log.warn({ errors: parsed.error.issues }, "Invalid agents.json, backing up and starting fresh");
+      backupCorruptFile(this.filePath);
+      this.data = defaultData;
     }
   }
 
@@ -94,14 +91,10 @@ export class AgentStore {
   }
 
   /**
-   * Persist the store to disk using atomic write (write to .tmp, then rename).
-   * File permissions are restricted to owner-only (0o600) since the store
-   * may contain agent binary paths and environment variables.
+   * Persist the store to disk atomically with owner-only permissions (0o600),
+   * since the store may contain agent binary paths and environment variables.
    */
   private save(): void {
-    fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
-    const tmpPath = this.filePath + ".tmp";
-    fs.writeFileSync(tmpPath, JSON.stringify(this.data, null, 2), { mode: 0o600 });
-    fs.renameSync(tmpPath, this.filePath);
+    writeAtomicSync(this.filePath, JSON.stringify(this.data, null, 2), 0o600);
   }
 }

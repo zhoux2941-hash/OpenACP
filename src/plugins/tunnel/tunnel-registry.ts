@@ -1,6 +1,5 @@
-import fs from 'node:fs'
-import path from 'node:path'
 import { createChildLogger } from '../../core/utils/log.js'
+import { readJsonSync, writeAtomicSync } from '../../core/utils/atomic-file.js'
 import type { TunnelProvider } from './provider.js'
 import { TunnelKeepAlive } from './keepalive.js'
 import { CloudflareTunnelProvider } from './providers/cloudflare.js'
@@ -360,33 +359,34 @@ export class TunnelRegistry {
    * survive a restart, so restored tunnels are session-less until an agent claims them.
    */
   async restore(): Promise<void> {
-    if (!fs.existsSync(this.registryPath)) return
+    const result = readJsonSync<PersistedEntry[]>(
+      this.registryPath,
+      [],
+      (d) => Array.isArray(d),
+    )
+    const raw = result.data
+    if (raw.length === 0) return
 
-    try {
-      const raw = JSON.parse(fs.readFileSync(this.registryPath, 'utf-8')) as PersistedEntry[]
-      log.info({ count: raw.length }, 'Restoring tunnels')
+    log.info({ count: raw.length }, 'Restoring tunnels')
 
-      // Only restore user tunnels — system tunnel is registered separately by TunnelService.start().
-      // sessionId is intentionally omitted on restore: sessions don't survive a restart.
-      const userEntries = raw.filter(e => e.type === 'user')
-      const results = await Promise.allSettled(
-        userEntries.map(persisted =>
-          this.add(persisted.port, {
-            type: persisted.type,
-            provider: persisted.provider,
-            label: persisted.label,
-          })
-        )
+    // Only restore user tunnels — system tunnel is registered separately by TunnelService.start().
+    // sessionId is intentionally omitted on restore: sessions don't survive a restart.
+    const userEntries = raw.filter(e => e.type === 'user')
+    const results = await Promise.allSettled(
+      userEntries.map(persisted =>
+        this.add(persisted.port, {
+          type: persisted.type,
+          provider: persisted.provider,
+          label: persisted.label,
+        })
       )
+    )
 
-      for (let i = 0; i < results.length; i++) {
-        if (results[i].status === 'rejected') {
-          const reason = (results[i] as PromiseRejectedResult).reason as Error
-          log.warn({ port: userEntries[i].port, err: reason.message }, 'Failed to restore tunnel')
-        }
+    for (let i = 0; i < results.length; i++) {
+      if (results[i].status === 'rejected') {
+        const reason = (results[i] as PromiseRejectedResult).reason as Error
+        log.warn({ port: userEntries[i].port, err: reason.message }, 'Failed to restore tunnel')
       }
-    } catch (err) {
-      log.warn({ err: (err as Error).message }, 'Failed to read tunnels.json')
     }
   }
 
@@ -434,9 +434,7 @@ export class TunnelRegistry {
     }))
 
     try {
-      const dir = path.dirname(this.registryPath)
-      fs.mkdirSync(dir, { recursive: true })
-      fs.writeFileSync(this.registryPath, JSON.stringify(data, null, 2))
+      writeAtomicSync(this.registryPath, JSON.stringify(data, null, 2))
     } catch (err) {
       log.error({ err: (err as Error).message }, 'Failed to save tunnels.json')
     }

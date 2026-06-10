@@ -1,7 +1,7 @@
 import fs from "node:fs";
-import path from "node:path";
 import type { SessionRecord } from "../types.js";
 import { createChildLogger } from "../utils/log.js";
+import { writeAtomicSync } from "../utils/atomic-file.js";
 
 const log = createChildLogger({ module: "session-store" });
 
@@ -143,14 +143,9 @@ export class JsonFileSessionStore implements SessionStore {
       version: 1,
       sessions: Object.fromEntries(this.records),
     };
-    const dir = path.dirname(this.filePath);
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-    // Write to a temp file first, then atomically rename into place.
-    // This prevents sessions.json from being left in a corrupt state if the
-    // process is killed (SIGKILL, OOM) while the write is in progress.
-    const tmpPath = `${this.filePath}.tmp`;
-    fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2));
-    fs.renameSync(tmpPath, this.filePath);
+    // Atomic write prevents sessions.json from being left in a corrupt state if
+    // the process is killed (SIGKILL, OOM) while the write is in progress.
+    writeAtomicSync(this.filePath, JSON.stringify(data, null, 2));
   }
 
   /** Clean up timers and process listeners. Call on shutdown to prevent leaks. */

@@ -1,5 +1,4 @@
-import fs from 'node:fs'
-import path from 'node:path'
+import { readJsonSync, writeAtomicSync } from '../utils/atomic-file.js'
 
 /**
  * Persisted metadata about an installed plugin.
@@ -83,23 +82,19 @@ export class PluginRegistry {
     return new Map(Object.entries(this.data.installed).filter(([, e]) => e.source === source))
   }
 
-  /** Load registry data from disk. Silently starts empty if file doesn't exist. */
+  /** Load registry data from disk. Backs up corrupt files and starts empty. */
   async load(): Promise<void> {
-    try {
-      const content = fs.readFileSync(this.registryPath, 'utf-8')
-      const parsed = JSON.parse(content)
-      if (parsed && typeof parsed.installed === 'object') {
-        this.data = parsed
-      }
-    } catch {
-      this.data = { installed: {} }
-    }
+    const defaultData: RegistryData = { installed: {} }
+    const result = readJsonSync<RegistryData>(
+      this.registryPath,
+      defaultData,
+      (d) => typeof d === 'object' && d !== null && typeof (d as RegistryData).installed === 'object' && (d as RegistryData).installed !== null,
+    )
+    this.data = result.data
   }
 
-  /** Persist registry data to disk. */
+  /** Persist registry data to disk atomically. */
   async save(): Promise<void> {
-    const dir = path.dirname(this.registryPath)
-    fs.mkdirSync(dir, { recursive: true })
-    fs.writeFileSync(this.registryPath, JSON.stringify(this.data, null, 2))
+    writeAtomicSync(this.registryPath, JSON.stringify(this.data, null, 2))
   }
 }

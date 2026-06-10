@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { readJsonSync, writeAtomicSync } from '../utils/atomic-file.js'
 
 /** An entry in the instance registry mapping an instance ID to its root directory. */
 export interface InstanceRegistryEntry {
@@ -30,16 +31,17 @@ export class InstanceRegistry {
 
   /** Load the registry from disk. If the file is missing or corrupt, starts fresh. */
   load(): void {
-    try {
-      const raw = fs.readFileSync(this.registryPath, 'utf-8')
-      const parsed = JSON.parse(raw) as RegistryData
-      if (parsed.version === 1 && parsed.instances) {
-        this.data = parsed
-        this.deduplicate()
-      }
-    } catch {
-      // File doesn't exist or invalid — start fresh
-    }
+    const defaultData: RegistryData = { version: 1, instances: {} }
+    const result = readJsonSync<RegistryData>(
+      this.registryPath,
+      defaultData,
+      (d) => typeof d === 'object' && d !== null
+        && (d as RegistryData).version === 1
+        && typeof (d as RegistryData).instances === 'object'
+        && (d as RegistryData).instances !== null,
+    )
+    this.data = result.data
+    this.deduplicate()
   }
 
   /** Remove duplicate entries that point to the same root, keeping the first one */
@@ -59,11 +61,9 @@ export class InstanceRegistry {
     }
   }
 
-  /** Persist the registry to disk, creating parent directories if needed. */
+  /** Persist the registry to disk atomically. */
   save(): void {
-    const dir = path.dirname(this.registryPath)
-    fs.mkdirSync(dir, { recursive: true })
-    fs.writeFileSync(this.registryPath, JSON.stringify(this.data, null, 2))
+    writeAtomicSync(this.registryPath, JSON.stringify(this.data, null, 2))
   }
 
   /** Add or update an instance entry in the registry. Does not persist — call save() after. */

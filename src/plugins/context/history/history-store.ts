@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { SessionHistory } from "./types.js";
+import { readJsonAsync, writeAtomic } from "../../../core/utils/atomic-file.js";
 
 /**
  * Persists session history to disk as one JSON file per session.
@@ -14,17 +15,13 @@ export class HistoryStore {
   async write(history: SessionHistory): Promise<void> {
     await fs.promises.mkdir(this.dir, { recursive: true });
     const filePath = this.filePath(history.sessionId);
-    await fs.promises.writeFile(filePath, JSON.stringify(history, null, 2));
+    await writeAtomic(filePath, JSON.stringify(history, null, 2));
   }
 
   async read(sessionId: string): Promise<SessionHistory | null> {
     const filePath = this.filePath(sessionId);
-    try {
-      const raw = await fs.promises.readFile(filePath, "utf-8");
-      return JSON.parse(raw) as SessionHistory;
-    } catch {
-      return null;
-    }
+    const result = await readJsonAsync<SessionHistory | null>(filePath, null);
+    return result.data;
   }
 
   async exists(sessionId: string): Promise<boolean> {
