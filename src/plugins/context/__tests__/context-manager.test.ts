@@ -4,12 +4,14 @@ import type { ContextProvider, ContextQuery, ContextOptions, ContextResult, Sess
 // ContextCache mock — captured at module level so tests can access the instance
 let mockCacheGet = vi.fn<() => ContextResult | null>().mockReturnValue(null);
 let mockCacheSet = vi.fn();
+let mockCacheDelete = vi.fn().mockReturnValue(false);
 
 vi.mock("../context-cache.js", () => {
   const ContextCache = vi.fn().mockImplementation(function () {
     return {
       get: (...args: unknown[]) => mockCacheGet(...args as []),
       set: (...args: unknown[]) => mockCacheSet(...args as []),
+      delete: (...args: unknown[]) => mockCacheDelete(...args as []),
     };
   });
   return { ContextCache };
@@ -50,6 +52,7 @@ describe("ContextManager", () => {
     // Reset individual mocks with defaults instead of clearAllMocks (which loses defaults)
     mockCacheGet = vi.fn<() => ContextResult | null>().mockReturnValue(null);
     mockCacheSet = vi.fn();
+    mockCacheDelete = vi.fn().mockReturnValue(false);
     manager = new ContextManager();
   });
 
@@ -244,6 +247,7 @@ describe("ContextManager — provider cascade", () => {
   beforeEach(() => {
     mockCacheGet = vi.fn<() => ContextResult | null>().mockReturnValue(null);
     mockCacheSet = vi.fn();
+    mockCacheDelete = vi.fn().mockReturnValue(false);
   });
 
   it("buildContext skips provider that returns empty markdown and tries next", async () => {
@@ -316,5 +320,140 @@ describe("ContextManager — provider cascade", () => {
 
     const result = await manager.buildContext(QUERY);
     expect(result).toBeNull();
+  });
+});
+
+describe("ContextManager — noCache invalidation", () => {
+  const query: ContextQuery = { repoPath: "/repo", type: "session", value: "s1" };
+
+  beforeEach(() => {
+    mockCacheGet = vi.fn<() => ContextResult | null>().mockReturnValue(null);
+    mockCacheSet = vi.fn();
+    mockCacheDelete = vi.fn().mockReturnValue(false);
+  });
+
+  it("deletes existing cache entry when noCache is true", async () => {
+    const manager = new ContextManager();
+    const provider = makeProvider("local", true);
+    manager.register(provider);
+
+    await manager.buildContext(query, { noCache: true });
+
+    expect(mockCacheDelete).toHaveBeenCalledWith(query.repoPath, expect.any(String));
+  });
+
+  it("does NOT call delete when noCache is false or absent", async () => {
+    const manager = new ContextManager();
+    const provider = makeProvider("local", true);
+    manager.register(provider);
+
+    await manager.buildContext(query);
+
+    expect(mockCacheDelete).not.toHaveBeenCalled();
+  });
+
+  it("noCache skips cache read, deletes stale entry, and does not write new entry", async () => {
+    mockCacheGet.mockReturnValue({
+      markdown: "# Stale", tokenEstimate: 50, sessionCount: 1,
+      totalTurns: 1, mode: "full" as const, truncated: false,
+      timeRange: { start: "", end: "" },
+    });
+    const freshResult: ContextResult = {
+      markdown: "# Fresh", tokenEstimate: 200, sessionCount: 1,
+      totalTurns: 3, mode: "full" as const, truncated: false,
+      timeRange: { start: "2026-01-01", end: "2026-01-02" },
+    };
+    const manager = new ContextManager();
+    const provider = makeProvider("local", true, freshResult);
+    manager.register(provider);
+
+    const result = await manager.buildContext(query, { noCache: true });
+
+    // Cache read was skipped
+    expect(mockCacheGet).not.toHaveBeenCalled();
+    // Stale entry was deleted
+    expect(mockCacheDelete).toHaveBeenCalled();
+    // Fresh result returned
+    expect(result).toEqual(freshResult);
+    // Fresh result was NOT cached (noCache bypasses write too)
+    expect(mockCacheSet).not.toHaveBeenCalled();
+  });
+});
+
+describe("ContextManager — flushSession cache invalidation", () => {
+  beforeEach(() => {
+    mockCacheGet = vi.fn<() => ContextResult | null>().mockReturnValue(null);
+    mockCacheSet = vi.fn();
+    mockCacheDelete = vi.fn().mockReturnValue(false);
+  });
+
+  it("calls the registered flusher", async () => {
+    const manager = new ContextManager();
+    const flusher = vi.fn().mockResolvedValue(undefined);
+    manager.registerFlusher(flusher);
+
+    await manager.flushSession("sess-123");
+
+    expect(flusher).toHaveBeenCalledWith("sess-123");
+  });
+
+  it("invalidates cache entries that depend on the flushed session", async () => {
+    const manager = new ContextManager();
+    const flusher = vi.fn().mockResolvedValue(undefined);
+    manager.registerFlusher(flusher);
+    const provider = makeProvider("local", true);
+    manager.register(provider);
+
+    const sessionQuery: ContextQuery = {
+      repoPath: "/repo", type: "session", value: "sess-123",
+    };
+    // Build context to register the dependency
+    await manager.buildContext(sessionQuery);
+    // Flush should invalidate the cached entry
+    await manager.flushSession("sess-123");
+
+    expect(mockCacheDelete).toHaveBeenCalledWith("/repo", expect.any(String));
+  });
+
+  it("does not invalidate cache entries for unrelated sessions", async () => {
+    const manager = new ContextManager();
+    const flusher = vi.fn().mockResolvedValue(undefined);
+    manager.registerFlusher(flusher);
+    const provider = makeProvider("local", true);
+    manager.register(provider);
+
+    await manager.buildContext({
+      repoPath: "/repo", type: "session", value: "sess-A",
+    });
+    await manager.flushSession("sess-B");
+
+    expect(mockCacheDelete).not.toHaveBeenCalled();
+  });
+
+  it("is safe to call when no flusher is registered", async () => {
+    const manager = new ContextManager();
+    await expect(manager.flushSession("sess-123")).resolves.toBeUndefined();
+  });
+
+  it("re-registers dependency after flush so subsequent flush also invalidates", async () => {
+    const manager = new ContextManager();
+    const flusher = vi.fn().mockResolvedValue(undefined);
+    manager.registerFlusher(flusher);
+    const provider = makeProvider("local", true);
+    manager.register(provider);
+
+    const sessionQuery: ContextQuery = {
+      repoPath: "/repo", type: "session", value: "sess-123",
+    };
+
+    // First build + flush cycle
+    await manager.buildContext(sessionQuery);
+    await manager.flushSession("sess-123");
+    mockCacheDelete.mockClear();
+
+    // Second build + flush cycle — dependency should be re-registered
+    await manager.buildContext(sessionQuery);
+    await manager.flushSession("sess-123");
+    expect(mockCacheDelete).toHaveBeenCalled();
   });
 });

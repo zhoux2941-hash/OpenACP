@@ -439,6 +439,9 @@ export class SessionFactory {
             try {
               const config = this.configManager?.get();
               const labelAgent = config?.agentSwitch?.labelHistory ?? true;
+              // Flush in-memory recorder state to disk first — the recorder may have
+              // turns not yet debounced (2s window) that HistoryProvider would miss
+              await contextManager.flushSession(record.sessionId);
               const contextResult = await contextManager.buildContext(
                 { type: 'session', value: record.sessionId, repoPath: record.workingDir },
                 { labelAgent, noCache: true },

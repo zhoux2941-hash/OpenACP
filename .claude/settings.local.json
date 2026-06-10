@@ -1,0 +1,14 @@
+{
+  "permissions": {
+    "allow": [
+      "Read(//c/Users/123/.claude/plans/**)",
+      "Bash(mkdir -p \"C:\\\\Users\\\\123\\\\.claude\\\\plans\")",
+      "Bash(python3:*)",
+      "Bash(node:*)",
+      "Bash(npx vitest:*)",
+      "Bash(pnpm install:*)",
+      "Bash(npm install:*)",
+      "Bash(npx tsc:*)"
+    ]
+  }
+}

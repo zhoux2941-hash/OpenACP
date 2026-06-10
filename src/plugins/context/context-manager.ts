@@ -20,6 +20,8 @@ export class ContextManager {
   private cache: ContextCache;
   private historyStore?: HistoryStore;
   private sessionFlusher?: (sessionId: string) => Promise<void>;
+  /** Reverse map: sessionId → cache entries that depend on it (for flushSession invalidation) */
+  private sessionDeps = new Map<string, Array<{ repoPath: string; queryKey: string }>>();
 
   constructor(cachePath: string) {
     this.cache = new ContextCache(cachePath);
@@ -44,9 +46,21 @@ export class ContextManager {
    * Flush the recorder state for a session to disk before reading its context.
    * Call this before buildContext() when switching agents to avoid a race
    * where the last turn hasn't been persisted yet.
+   *
+   * Also invalidates all cached ContextResult entries that depend on this
+   * session, so the next buildContext() rebuilds from freshly-persisted history.
    */
   async flushSession(sessionId: string): Promise<void> {
     if (this.sessionFlusher) await this.sessionFlusher(sessionId);
+
+    // Invalidate all cached context entries that depend on this session
+    const deps = this.sessionDeps.get(sessionId);
+    if (deps) {
+      for (const { repoPath, queryKey } of deps) {
+        this.cache.delete(repoPath, queryKey);
+      }
+      this.sessionDeps.delete(sessionId);
+    }
   }
 
   /**
@@ -108,7 +122,22 @@ export class ContextManager {
   async buildContext(query: ContextQuery, options?: ContextOptions): Promise<ContextResult | null> {
     const queryKey = `${query.type}:${query.value}:${options?.limit ?? ""}:${options?.maxTokens ?? ""}:${options?.labelAgent ?? ""}`;
 
-    if (!options?.noCache) {
+    // Track which cache keys depend on a session ID (for flushSession invalidation)
+    if (query.type === "session") {
+      let deps = this.sessionDeps.get(query.value);
+      if (!deps) {
+        deps = [];
+        this.sessionDeps.set(query.value, deps);
+      }
+      if (!deps.some(d => d.queryKey === queryKey)) {
+        deps.push({ repoPath: query.repoPath, queryKey });
+      }
+    }
+
+    if (options?.noCache) {
+      // Invalidate stale cache entry — history may have just been flushed
+      this.cache.delete(query.repoPath, queryKey);
+    } else {
       const cached = this.cache.get(query.repoPath, queryKey);
       if (cached) return cached;
     }

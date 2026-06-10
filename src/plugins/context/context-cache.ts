@@ -40,4 +40,18 @@ export class ContextCache {
   set(repoPath: string, queryKey: string, result: ContextResult): void {
     fs.writeFileSync(this.filePath(repoPath, queryKey), JSON.stringify(result));
   }
+
+  /**
+   * Remove the cached entry for the given key, if it exists.
+   * Returns true if a file was deleted, false if no entry existed.
+   */
+  delete(repoPath: string, queryKey: string): boolean {
+    const fp = this.filePath(repoPath, queryKey);
+    try {
+      fs.unlinkSync(fp);
+      return true;
+    } catch {
+      return false;
+    }
+  }
 }

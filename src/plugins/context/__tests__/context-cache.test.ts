@@ -137,4 +137,44 @@ describe("ContextCache", () => {
     const result = cache.get("/repo", "corrupt-key::");
     expect(result).toBeNull();
   });
+
+  describe("delete", () => {
+    it("removes an existing cache entry and returns true", () => {
+      const result = makeResult({ markdown: "# To Delete" });
+      cache.set("/repo", "delete-me::", result);
+      expect(cache.get("/repo", "delete-me::")).toEqual(result);
+
+      const deleted = cache.delete("/repo", "delete-me::");
+      expect(deleted).toBe(true);
+      expect(cache.get("/repo", "delete-me::")).toBeNull();
+    });
+
+    it("returns false when no entry exists", () => {
+      const deleted = cache.delete("/repo", "nonexistent-key::");
+      expect(deleted).toBe(false);
+    });
+
+    it("does not affect other cache entries", () => {
+      const resultA = makeResult({ markdown: "# A" });
+      const resultB = makeResult({ markdown: "# B" });
+      cache.set("/repo", "keep::", resultA);
+      cache.set("/repo", "remove::", resultB);
+
+      cache.delete("/repo", "remove::");
+
+      expect(cache.get("/repo", "keep::")).toEqual(resultA);
+      expect(cache.get("/repo", "remove::")).toBeNull();
+    });
+
+    it("removes the physical file from disk", () => {
+      cache.set("/repo", "phys-delete::", makeResult());
+      const filesBefore = fs.readdirSync(cacheDir).filter(f => f.endsWith(".json"));
+      expect(filesBefore.length).toBe(1);
+
+      cache.delete("/repo", "phys-delete::");
+
+      const filesAfter = fs.readdirSync(cacheDir).filter(f => f.endsWith(".json"));
+      expect(filesAfter.length).toBe(0);
+    });
+  });
 });

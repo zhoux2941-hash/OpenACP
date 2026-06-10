@@ -194,3 +194,76 @@ describe('SessionFactory lazy resume — configOptions re-application', () => {
     expect(agentInst.setConfigOption).toHaveBeenCalledWith('mode', { type: 'select', value: 'bypassPermissions' })
   })
 })
+
+describe('SessionFactory lazy resume — flushSession before buildContext', () => {
+  let tmpDir: string
+  let store: JsonFileSessionStore
+  let sessionManager: SessionManager
+  let factory: SessionFactory
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openacp-sf-flush-'))
+    store = new JsonFileSessionStore(path.join(tmpDir, 'sessions.json'), 30)
+    sessionManager = new SessionManager(store)
+
+    factory = new SessionFactory(
+      null as any,
+      sessionManager,
+      null as any,
+      null as any,
+    )
+    factory.sessionStore = store
+  })
+
+  afterEach(() => {
+    store.destroy()
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  })
+
+  it('calls flushSession before buildContext when resume falls back to fresh spawn', async () => {
+    const persistedRecord: SessionRecord = {
+      sessionId: 'sess-lazy-flush',
+      agentSessionId: 'old-agent-uuid',
+      agentName: 'claude',
+      workingDir: '/tmp',
+      channelId: 'telegram',
+      status: 'active',
+      createdAt: new Date().toISOString(),
+      lastActiveAt: new Date().toISOString(),
+      platform: { topicId: 555 },
+    }
+    await store.save(persistedRecord)
+
+    // Agent spawns with a DIFFERENT session ID → triggers fallback path
+    const agentInst = mockAgentInstance()
+    agentInst.sessionId = 'new-agent-uuid'
+    const resumedSession = buildResumedSession(agentInst, 'normal')
+    resumedSession.id = 'sess-lazy-flush'
+    resumedSession.agentSessionId = 'new-agent-uuid'
+    factory.createFullSession = vi.fn().mockResolvedValue(resumedSession)
+
+    const callOrder: string[] = []
+    const mockContextManager = {
+      flushSession: vi.fn().mockImplementation(async () => { callOrder.push('flush') }),
+      buildContext: vi.fn().mockImplementation(async () => {
+        callOrder.push('buildContext')
+        return {
+          markdown: '# History', tokenEstimate: 100, sessionCount: 1,
+          totalTurns: 2, mode: 'full' as const,
+          truncated: false, timeRange: { start: '', end: '' },
+        }
+      }),
+    }
+    factory.getContextManager = () => mockContextManager as any
+    factory.configManager = {
+      get: () => ({ agentSwitch: { labelHistory: true } }),
+    } as any
+
+    await factory.getOrResume('telegram', '555')
+
+    expect(mockContextManager.flushSession).toHaveBeenCalledWith('sess-lazy-flush')
+    expect(mockContextManager.buildContext).toHaveBeenCalled()
+    // Verify ordering: flush must complete before buildContext starts
+    expect(callOrder).toEqual(['flush', 'buildContext'])
+  })
+})
