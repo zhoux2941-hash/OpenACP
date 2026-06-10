@@ -249,7 +249,17 @@ describe("ApiServer", () => {
       id: "abc123",
       agentName: "claude",
       status: "initializing",
+      name: undefined,
       workingDirectory: "/tmp/ws",
+      createdAt: new Date("2026-01-01T00:00:00Z"),
+      clientOverrides: {},
+      queueDepth: 0,
+      promptRunning: false,
+      threadId: "",
+      channelId: "api",
+      agentSessionId: "agent-abc",
+      configOptions: [],
+      agentCapabilities: undefined,
       agentInstance: mockAgentInstance,
     };
     mockCore.createSession.mockResolvedValueOnce(mockSession);
@@ -263,10 +273,12 @@ describe("ApiServer", () => {
 
     expect(res.status).toBe(200);
     const data = await res.json();
-    expect(data.sessionId).toBe("abc123");
-    expect(data.agent).toBe("claude");
-    expect(data.status).toBe("initializing");
-    expect(data.workspace).toBe("/tmp/ws");
+    // POST / now returns canonical { session: { ... } } shape
+    expect(data.session.id).toBe("abc123");
+    expect(data.session.agent).toBe("claude");
+    expect(data.session.status).toBe("initializing");
+    expect(data.session.workspace).toBe("/tmp/ws");
+    expect(data.session.threadId).toBeNull();
     expect(mockCore.createSession).toHaveBeenCalledWith(
       expect.objectContaining({ channelId: "api", agentName: "claude" }),
     );
@@ -279,7 +291,17 @@ describe("ApiServer", () => {
       id: "def456",
       agentName: "claude",
       status: "initializing",
+      name: undefined,
       workingDirectory: "/tmp/ws",
+      createdAt: new Date("2026-01-01T00:00:00Z"),
+      clientOverrides: {},
+      queueDepth: 0,
+      promptRunning: false,
+      threadId: "",
+      channelId: "api",
+      agentSessionId: "agent-def",
+      configOptions: [],
+      agentCapabilities: undefined,
       agentInstance: { onPermissionRequest: vi.fn() },
     };
     mockCore.createSession.mockResolvedValueOnce(mockSession);

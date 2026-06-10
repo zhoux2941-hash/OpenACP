@@ -52,7 +52,9 @@ function createMockDeps(overrides: Partial<RouteDeps> = {}): RouteDeps {
         dangerousMode: false,
         queueDepth: 0,
         promptRunning: false,
-        configOptions: undefined,
+        threadId: 'thread-1',
+        agentSessionId: 'agent-sess-1',
+        configOptions: null,
         capabilities: null,
         isLive: true,
       },
@@ -155,7 +157,9 @@ describe('session routes', () => {
           dangerousMode: false,
           queueDepth: 0,
           promptRunning: false,
-          configOptions: undefined,
+          threadId: null,
+          agentSessionId: 'agent-old-1',
+          configOptions: null,
           capabilities: null,
           isLive: false,
         },
@@ -211,7 +215,10 @@ describe('session routes', () => {
 
       expect(response.statusCode).toBe(200);
       const body = JSON.parse(response.body);
-      expect(body.sessionId).toBe('sess-1');
+      // POST / now returns the same canonical shape as GET /:sessionId
+      expect(body.session.id).toBe('sess-1');
+      expect(body.session.agent).toBe('claude');
+      expect(body.session.threadId).toBe('thread-1');
       expect(deps.core.createSession).toHaveBeenCalled();
     });
 

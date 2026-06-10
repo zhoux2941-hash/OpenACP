@@ -1,5 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import type { RouteDeps } from './types.js';
+import type { SessionRecord, ConfigOption, AgentCapabilities } from '../../../core/types.js';
+import type { Session } from '../../../core/sessions/session.js';
 import { AuthError, BadRequestError, NotFoundError, ServiceUnavailableError } from '../middleware/error-handler.js';
 import { requireScopes } from '../middleware/auth.js';
 import { resolveAttachments } from './attachment-utils.js';
@@ -15,6 +17,83 @@ import {
   SetConfigOptionBodySchema,
   SetClientOverridesBodySchema,
 } from '../schemas/sessions.js';
+
+/**
+ * Canonical session detail shape returned by GET /:sessionId and POST /.
+ * All three code paths (live session, persisted record, newly created) produce
+ * this exact shape so the frontend never has to guess which fields are present.
+ */
+interface SessionDetailResponse {
+  id: string;
+  agent: string;
+  status: string;
+  name: string | null;
+  workspace: string;
+  createdAt: string;
+  dangerousMode: boolean;
+  queueDepth: number;
+  promptRunning: boolean;
+  threadId: string | null;
+  channelId: string;
+  agentSessionId: string;
+  configOptions: ConfigOption[] | null;
+  capabilities: AgentCapabilities | null;
+}
+
+/** Extract the primary thread ID from platform data, normalizing empty/falsy to null. */
+function extractThreadId(
+  platform: Record<string, unknown> | undefined,
+): string | null {
+  if (!platform) return null;
+  // Telegram stores topicId as number; other adapters store threadId as string
+  const raw = platform.topicId != null
+    ? String(platform.topicId)
+    : (platform.threadId as string | undefined);
+  return raw || null;
+}
+
+/** Map a live Session to the canonical detail response. */
+function liveSessionToDetail(session: Session): SessionDetailResponse {
+  return {
+    id: session.id,
+    agent: session.agentName,
+    status: session.status,
+    name: session.name ?? null,
+    workspace: session.workingDirectory,
+    createdAt: session.createdAt.toISOString(),
+    dangerousMode: session.clientOverrides.bypassPermissions ?? false,
+    queueDepth: session.queueDepth,
+    promptRunning: session.promptRunning,
+    threadId: session.threadId || null,
+    channelId: session.channelId,
+    agentSessionId: session.agentSessionId,
+    configOptions: session.configOptions?.length ? session.configOptions : null,
+    capabilities: session.agentCapabilities ?? null,
+  };
+}
+
+/** Map a persisted SessionRecord to the canonical detail response. */
+function recordToDetail(record: SessionRecord): SessionDetailResponse {
+  const platform = record.platform as Record<string, unknown> | undefined;
+  return {
+    id: record.sessionId,
+    agent: record.agentName,
+    status: record.status,
+    name: record.name ?? null,
+    workspace: record.workingDir,
+    createdAt: record.createdAt,
+    dangerousMode: record.clientOverrides?.bypassPermissions ?? false,
+    queueDepth: 0,
+    promptRunning: false,
+    threadId: extractThreadId(platform),
+    channelId: record.channelId,
+    agentSessionId: record.agentSessionId,
+    configOptions: record.acpState?.configOptions?.length
+      ? record.acpState.configOptions
+      : null,
+    capabilities: record.acpState?.agentCapabilities ?? null,
+  };
+}
 
 
 /**
@@ -50,6 +129,8 @@ export async function sessionRoutes(
         dangerousMode: s.dangerousMode,
         queueDepth: s.queueDepth,
         promptRunning: s.promptRunning,
+        threadId: s.threadId,
+        agentSessionId: s.agentSessionId,
         configOptions: s.configOptions,
         capabilities: s.capabilities,
         isLive: s.isLive,
@@ -67,24 +148,7 @@ export async function sessionRoutes(
       const session = deps.core.sessionManager.getSession(id);
 
       if (session) {
-        return {
-          session: {
-            id: session.id,
-            agent: session.agentName,
-            status: session.status,
-            name: session.name ?? null,
-            workspace: session.workingDirectory,
-            createdAt: session.createdAt.toISOString(),
-            dangerousMode: session.clientOverrides.bypassPermissions ?? false,
-            queueDepth: session.queueDepth,
-            promptRunning: session.promptRunning,
-            threadId: session.threadId,
-            channelId: session.channelId,
-            agentSessionId: session.agentSessionId,
-            configOptions: session.configOptions?.length ? session.configOptions : undefined,
-            capabilities: session.agentCapabilities ?? null,
-          },
-        };
+        return { session: liveSessionToDetail(session) };
       }
 
       // Fallback: serve from persisted record without resuming the agent
@@ -92,24 +156,7 @@ export async function sessionRoutes(
       if (!record) {
         throw new NotFoundError('SESSION_NOT_FOUND', `Session "${id}" not found`);
       }
-      return {
-        session: {
-          id: record.sessionId,
-          agent: record.agentName,
-          status: record.status,
-          name: record.name ?? null,
-          workspace: record.workingDir,
-          createdAt: record.createdAt,
-          dangerousMode: record.clientOverrides?.bypassPermissions ?? false,
-          queueDepth: 0,
-          promptRunning: false,
-          threadId: null,
-          channelId: record.channelId,
-          agentSessionId: record.agentSessionId,
-          configOptions: record.acpState?.configOptions?.length ? record.acpState.configOptions : undefined,
-          capabilities: record.acpState?.agentCapabilities ?? null,
-        },
-      };
+      return { session: recordToDetail(record) };
     },
   );
 
@@ -172,14 +219,9 @@ export async function sessionRoutes(
       createThread: !!adapter,
     });
 
-    return {
-      sessionId: session.id,
-      agent: session.agentName,
-      status: session.status,
-      workspace: session.workingDirectory,
-      channelId: session.channelId,
-      threadId: session.threadId ?? null,
-    };
+    // Return the same canonical shape as GET /:sessionId so the client
+    // doesn't need a follow-up request to get full session details.
+    return { session: liveSessionToDetail(session) };
   });
 
   // POST /sessions/adopt — adopt an existing agent session

@@ -578,7 +578,7 @@ describe('SessionManager', () => {
       capabilities: null,
       isLive: false,
     })
-    expect(summaries[0].configOptions).toBeUndefined()
+    expect(summaries[0].configOptions).toBeNull()
   })
 
   it('overlays live data onto store record when session is in memory', async () => {

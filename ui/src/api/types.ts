@@ -11,11 +11,17 @@ export interface SessionSummary {
   status: SessionStatus;
   name: string | null;
   workspace: string;
+  channelId: string;
   createdAt: string;
+  lastActiveAt: string | null;
   dangerousMode: boolean;
   queueDepth: number;
   promptRunning: boolean;
-  lastActiveAt: string | null;
+  threadId: string | null;
+  agentSessionId: string;
+  configOptions: ConfigOption[] | null;
+  capabilities: AgentCapabilities | null;
+  isLive: boolean;
 }
 
 export interface SessionDetail {
@@ -28,9 +34,28 @@ export interface SessionDetail {
   dangerousMode: boolean;
   queueDepth: number;
   promptRunning: boolean;
-  threadId: string;
+  threadId: string | null;
   channelId: string;
   agentSessionId: string;
+  configOptions: ConfigOption[] | null;
+  capabilities: AgentCapabilities | null;
+}
+
+export interface ConfigOption {
+  id: string;
+  name: string;
+  description?: string;
+  category?: string;
+  type: "select" | "boolean";
+  currentValue: string | boolean;
+  options?: Array<{ value: string; label: string }>;
+}
+
+export interface AgentCapabilities {
+  name: string;
+  title?: string;
+  version?: string;
+  loadSession?: boolean;
 }
 
 export interface AgentInfo {

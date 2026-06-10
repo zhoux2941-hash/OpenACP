@@ -19,7 +19,9 @@ export interface SessionSummary {
   dangerousMode: boolean;
   queueDepth: number;
   promptRunning: boolean;
-  configOptions?: ConfigOption[];
+  threadId: string | null;
+  agentSessionId: string;
+  configOptions: ConfigOption[] | null;
   capabilities: AgentCapabilities | null;
   isLive: boolean;
 }
@@ -236,11 +238,17 @@ export class SessionManager {
             dangerousMode: live.clientOverrides.bypassPermissions ?? false,
             queueDepth: live.queueDepth,
             promptRunning: live.promptRunning,
-            configOptions: live.configOptions?.length ? live.configOptions : undefined,
+            threadId: live.threadId || null,
+            agentSessionId: live.agentSessionId,
+            configOptions: live.configOptions?.length ? live.configOptions : null,
             capabilities: live.agentCapabilities ?? null,
             isLive: true,
           };
         }
+        const platform = record.platform as Record<string, unknown> | undefined;
+        const rawThreadId = platform?.topicId != null
+          ? String(platform.topicId)
+          : (platform?.threadId as string | undefined);
         return {
           id: record.sessionId,
           agent: record.agentName,
@@ -253,7 +261,9 @@ export class SessionManager {
           dangerousMode: record.clientOverrides?.bypassPermissions ?? false,
           queueDepth: 0,
           promptRunning: false,
-          configOptions: record.acpState?.configOptions,
+          threadId: rawThreadId || null,
+          agentSessionId: record.agentSessionId,
+          configOptions: record.acpState?.configOptions?.length ? record.acpState.configOptions : null,
           capabilities: record.acpState?.agentCapabilities ?? null,
           isLive: false,
         };
@@ -275,7 +285,9 @@ export class SessionManager {
       dangerousMode: s.clientOverrides.bypassPermissions ?? false,
       queueDepth: s.queueDepth,
       promptRunning: s.promptRunning,
-      configOptions: s.configOptions?.length ? s.configOptions : undefined,
+      threadId: s.threadId || null,
+      agentSessionId: s.agentSessionId,
+      configOptions: s.configOptions?.length ? s.configOptions : null,
       capabilities: s.agentCapabilities ?? null,
       isLive: true,
     }));
