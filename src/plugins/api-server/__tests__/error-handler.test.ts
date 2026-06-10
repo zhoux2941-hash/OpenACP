@@ -51,12 +51,12 @@ describe('globalErrorHandler', () => {
 
   it('handles AuthError as 401', () => {
     const reply = mockReply();
-    globalErrorHandler(new AuthError('UNAUTHORIZED', 'Invalid token'), {} as any, reply);
+    globalErrorHandler(new AuthError('TOKEN_INVALID', 'Invalid token'), {} as any, reply);
 
     expect(reply.status).toHaveBeenCalledWith(401);
     expect(reply.send).toHaveBeenCalledWith({
       error: {
-        code: 'UNAUTHORIZED',
+        code: 'TOKEN_INVALID',
         message: 'Invalid token',
         statusCode: 401,
       },
@@ -65,12 +65,12 @@ describe('globalErrorHandler', () => {
 
   it('handles AuthError with 403 status', () => {
     const reply = mockReply();
-    globalErrorHandler(new AuthError('FORBIDDEN', 'Insufficient permissions', 403), {} as any, reply);
+    globalErrorHandler(new AuthError('MISSING_SCOPES', 'Insufficient permissions', 403), {} as any, reply);
 
     expect(reply.status).toHaveBeenCalledWith(403);
     expect(reply.send).toHaveBeenCalledWith({
       error: {
-        code: 'FORBIDDEN',
+        code: 'MISSING_SCOPES',
         message: 'Insufficient permissions',
         statusCode: 403,
       },

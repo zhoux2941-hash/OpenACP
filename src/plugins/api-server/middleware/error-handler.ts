@@ -58,6 +58,32 @@ export class AuthError extends Error {
 }
 
 /**
+ * Canonical error codes for all auth-related failures.
+ *
+ * HTTP status codes are unchanged — the `code` field gives callers a machine-readable
+ * reason without having to parse the human-readable `message`.
+ */
+export const AUTH_ERROR_CODES = {
+  // 401 — Authentication failures
+  TOKEN_MISSING:             'TOKEN_MISSING',
+  TOKEN_INVALID:             'TOKEN_INVALID',
+  TOKEN_REVOKED:             'TOKEN_REVOKED',
+  TOKEN_UNKNOWN:             'TOKEN_UNKNOWN',
+  REFRESH_INVALID:           'REFRESH_INVALID',
+  REFRESH_DEADLINE_EXCEEDED: 'REFRESH_DEADLINE_EXCEEDED',
+  REFRESH_TOKEN_REVOKED:     'REFRESH_TOKEN_REVOKED',
+  REFRESH_TOKEN_UNKNOWN:     'REFRESH_TOKEN_UNKNOWN',
+  INVALID_CODE:              'INVALID_CODE',
+  // 403 — Authorization failures
+  MISSING_SCOPES:            'MISSING_SCOPES',
+  INSUFFICIENT_ROLE:         'INSUFFICIENT_ROLE',
+  SECRET_REQUIRED:           'SECRET_REQUIRED',
+  // 404 — Not found
+  TOKEN_NOT_FOUND:           'TOKEN_NOT_FOUND',
+  CODE_NOT_FOUND:            'CODE_NOT_FOUND',
+} as const;
+
+/**
  * Fastify global error handler that normalizes all thrown errors into the `ApiErrorResponse`
  * envelope. Maps known error classes to their corresponding HTTP status codes and falls back
  * to 500 for anything unrecognized.

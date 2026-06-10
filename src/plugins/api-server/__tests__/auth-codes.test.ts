@@ -86,8 +86,12 @@ describe('TokenStore — codes', () => {
 
   it('revokes unused code', () => {
     const code = store.createCode({ role: 'admin', name: 'test', expire: '24h' })
-    store.revokeCode(code.code)
+    expect(store.revokeCode(code.code)).toBe(true)
     expect(store.getCode(code.code)).toBeUndefined()
+  })
+
+  it('revokeCode returns false for unknown code', () => {
+    expect(store.revokeCode('a'.repeat(32))).toBe(false)
   })
 
   it('persists codes to disk and reloads', async () => {
@@ -306,6 +310,17 @@ describe('Auth code endpoints', () => {
       payload: { code },
     })
     expect(exchangeRes.statusCode).toBe(401)
+  })
+
+  it('DELETE /api/v1/auth/codes/:code returns 404 for unknown code', async () => {
+    const delRes = await server.app.inject({
+      method: 'DELETE',
+      url: `/api/v1/auth/codes/${'b'.repeat(32)}`,
+      headers: { authorization: `Bearer ${SECRET}` },
+    })
+    expect(delRes.statusCode).toBe(404)
+    const body = delRes.json()
+    expect(body.error.code).toBe('CODE_NOT_FOUND')
   })
 })
 

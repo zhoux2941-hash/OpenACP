@@ -242,7 +242,7 @@ function createApiServerPlugin(): OpenACPPlugin {
       const { tunnelRoutes } = await import('./routes/tunnel.js')
       const { notifyRoutes } = await import('./routes/notify.js')
       const { commandRoutes } = await import('./routes/commands.js')
-      const { authRoutes } = await import('./routes/auth.js')
+      const { authRoutes, publicAuthRoutes } = await import('./routes/auth.js')
       const { workspaceRoute } = await import('./routes/workspace.js')
       const { pluginRoutes } = await import('./routes/plugins.js')
 
@@ -320,7 +320,7 @@ function createApiServerPlugin(): OpenACPPlugin {
         const { ExchangeCodeBodySchema } = await import('./schemas/auth.js')
         const { signToken } = await import('./auth/jwt.js')
         const { parseDuration } = await import('./auth/token-store.js')
-        const { AuthError } = await import('./middleware/error-handler.js')
+        const { AuthError, AUTH_ERROR_CODES } = await import('./middleware/error-handler.js')
 
         app.post('/exchange', {
           config: { rateLimit: { max: 5, timeWindow: '1 minute' } },
@@ -328,7 +328,7 @@ function createApiServerPlugin(): OpenACPPlugin {
           const body = ExchangeCodeBodySchema.parse(request.body)
           const code = tokenStore.exchangeCode(body.code)
           if (!code) {
-            throw new AuthError('INVALID_CODE', 'Code is invalid, expired, or already used', 401)
+            throw new AuthError(AUTH_ERROR_CODES.INVALID_CODE, 'Code is invalid, expired, or already used', 401)
           }
           const token = tokenStore.create({
             role: code.role,
@@ -350,6 +350,12 @@ function createApiServerPlugin(): OpenACPPlugin {
             identitySecret: token.identitySecret,
           })
         })
+      }, { auth: false })
+
+      // Refresh endpoint — NO auth. The expired JWT in the body IS the credential;
+      // requiring a valid Bearer token would defeat the purpose of refresh.
+      server.registerPlugin('/api/v1/auth', async (app) => {
+        await publicAuthRoutes(app, { tokenStore, getJwtSecret: () => jwtSecret })
       }, { auth: false })
 
       // SSE manager

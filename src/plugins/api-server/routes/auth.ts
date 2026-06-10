@@ -3,7 +3,7 @@ import { CreateTokenBodySchema, RevokeTokenParamSchema, RefreshBodySchema, Creat
 import { signToken, verifyForRefresh } from '../auth/jwt.js';
 import { parseDuration, type TokenStore } from '../auth/token-store.js';
 import { getRoleScopes } from '../auth/roles.js';
-import { AuthError, NotFoundError } from '../middleware/error-handler.js';
+import { AuthError, NotFoundError, AUTH_ERROR_CODES } from '../middleware/error-handler.js';
 import { requireScopes, requireRole } from '../middleware/auth.js';
 
 export interface AuthRouteDeps {
@@ -18,19 +18,19 @@ export interface AuthRouteDeps {
 }
 
 /**
- * Auth management routes under `/api/v1/auth`.
+ * Authenticated auth management routes under `/api/v1/auth`.
  *
  * Token lifecycle:
  * - `POST /tokens` — create a scoped JWT (secret-token auth only).
  * - `GET /tokens` — list non-revoked tokens.
  * - `DELETE /tokens/:id` — revoke a token by ID.
- * - `POST /refresh` — re-issue an expired JWT within the refresh deadline window.
  * - `GET /me` — return the current authenticated identity.
  * - `POST /codes` — generate a one-time code for the App login flow (secret-token only).
  * - `GET /codes` — list active (unused, unexpired) codes (truncated for security).
  * - `DELETE /codes/:code` — revoke a pending code.
  *
- * The `POST /exchange` endpoint lives in `index.ts` (unauthenticated, separate Fastify scope).
+ * Unauthenticated endpoints (`POST /refresh`, `POST /exchange`) live in
+ * `publicAuthRoutes` and `index.ts` respectively.
  */
 export async function authRoutes(
   app: FastifyInstance,
@@ -43,7 +43,7 @@ export async function authRoutes(
   // by minting additional tokens with different roles or longer lifetimes.
   app.post('/tokens', async (request) => {
     if (request.auth.type !== 'secret') {
-      throw new AuthError('FORBIDDEN', 'Only secret token can create new tokens', 403);
+      throw new AuthError(AUTH_ERROR_CODES.SECRET_REQUIRED, 'Only secret token can create new tokens', 403);
     }
     const body = CreateTokenBodySchema.parse(request.body);
     const stored = tokenStore.create({
@@ -98,54 +98,10 @@ export async function authRoutes(
     const { id } = RevokeTokenParamSchema.parse(request.params);
     const stored = tokenStore.get(id);
     if (!stored) {
-      throw new NotFoundError('TOKEN_NOT_FOUND', `Token ${id} not found`);
+      throw new NotFoundError(AUTH_ERROR_CODES.TOKEN_NOT_FOUND, `Token ${id} not found`);
     }
     tokenStore.revoke(id);
     return { revoked: true, id };
-  });
-
-  // POST /refresh — refresh an expired JWT (within refresh deadline)
-  app.post('/refresh', async (request) => {
-    const { token } = RefreshBodySchema.parse(request.body);
-
-    let payload;
-    try {
-      payload = verifyForRefresh(token, getJwtSecret());
-    } catch {
-      throw new AuthError('UNAUTHORIZED', 'Invalid token for refresh');
-    }
-
-    // Check refresh deadline
-    const now = Date.now() / 1000;
-    if (now > payload.rfd) {
-      throw new AuthError('UNAUTHORIZED', 'Refresh deadline exceeded, re-authenticate required');
-    }
-
-    // Check if revoked
-    const stored = tokenStore.get(payload.sub);
-    if (!stored || stored.revoked) {
-      throw new AuthError('UNAUTHORIZED', 'Token has been revoked');
-    }
-
-    // Compute original duration from the token's exp - iat
-    const originalDurationSec = payload.exp - payload.iat;
-    const expiresIn = `${originalDurationSec}s`;
-
-    // Issue new token with same params
-    const accessToken = signToken(
-      { sub: payload.sub, role: payload.role, scopes: payload.scopes, rfd: payload.rfd },
-      getJwtSecret(),
-      expiresIn,
-    );
-
-    const expiresAt = new Date(Date.now() + originalDurationSec * 1000).toISOString();
-
-    return {
-      tokenId: payload.sub,
-      accessToken,
-      expiresAt,
-      refreshDeadline: stored.refreshDeadline,
-    };
   });
 
   // GET /me — current auth info, enriched with identity data if available.
@@ -179,7 +135,7 @@ export async function authRoutes(
     preHandler: [requireRole('admin')],
   }, async (request, reply) => {
     if (request.auth.type !== 'secret') {
-      throw new AuthError('FORBIDDEN', 'Only secret token can create codes', 403);
+      throw new AuthError(AUTH_ERROR_CODES.SECRET_REQUIRED, 'Only secret token can create codes', 403);
     }
     const body = CreateCodeBodySchema.parse(request.body);
     const code = tokenStore.createCode({
@@ -209,7 +165,76 @@ export async function authRoutes(
     preHandler: [requireScopes('auth:manage')],
   }, async (request, reply) => {
     const { code } = RevokeCodeParamSchema.parse(request.params);
-    tokenStore.revokeCode(code);
+    const existed = tokenStore.revokeCode(code);
+    if (!existed) {
+      throw new NotFoundError(AUTH_ERROR_CODES.CODE_NOT_FOUND, 'Code not found');
+    }
     return reply.send({ revoked: true, code });
+  });
+}
+
+/**
+ * Unauthenticated auth routes under `/api/v1/auth`.
+ *
+ * These endpoints do not require a valid Bearer token — the credential is
+ * embedded in the request body (an expired JWT for refresh).
+ *
+ * - `POST /refresh` — re-issue an expired JWT within the refresh deadline window.
+ */
+export async function publicAuthRoutes(
+  app: FastifyInstance,
+  deps: Pick<AuthRouteDeps, 'tokenStore' | 'getJwtSecret'>,
+): Promise<void> {
+  const { tokenStore, getJwtSecret } = deps;
+
+  // POST /refresh — refresh an expired JWT (within refresh deadline).
+  // Unauthenticated: the expired JWT in the body IS the credential (signature is
+  // verified, expiration is ignored). Rate-limited to prevent brute-force grinding.
+  app.post('/refresh', {
+    config: { rateLimit: { max: 10, timeWindow: '1 minute' } },
+  }, async (request) => {
+    const { token } = RefreshBodySchema.parse(request.body);
+
+    let payload;
+    try {
+      payload = verifyForRefresh(token, getJwtSecret());
+    } catch {
+      throw new AuthError(AUTH_ERROR_CODES.REFRESH_INVALID, 'Invalid token for refresh');
+    }
+
+    // Check refresh deadline
+    const now = Date.now() / 1000;
+    if (now > payload.rfd) {
+      throw new AuthError(AUTH_ERROR_CODES.REFRESH_DEADLINE_EXCEEDED, 'Refresh deadline exceeded, re-authenticate required');
+    }
+
+    // Check if token exists and is not revoked
+    const stored = tokenStore.get(payload.sub);
+    if (!stored) {
+      throw new AuthError(AUTH_ERROR_CODES.REFRESH_TOKEN_UNKNOWN, 'Token not found');
+    }
+    if (stored.revoked) {
+      throw new AuthError(AUTH_ERROR_CODES.REFRESH_TOKEN_REVOKED, 'Token has been revoked');
+    }
+
+    // Compute original duration from the token's exp - iat
+    const originalDurationSec = payload.exp - payload.iat;
+    const expiresIn = `${originalDurationSec}s`;
+
+    // Issue new token with same params
+    const accessToken = signToken(
+      { sub: payload.sub, role: payload.role, scopes: payload.scopes, rfd: payload.rfd },
+      getJwtSecret(),
+      expiresIn,
+    );
+
+    const expiresAt = new Date(Date.now() + originalDurationSec * 1000).toISOString();
+
+    return {
+      tokenId: payload.sub,
+      accessToken,
+      expiresAt,
+      refreshDeadline: stored.refreshDeadline,
+    };
   });
 }

@@ -29,7 +29,7 @@ export const CreateTokenBodySchema = z.object({
 });
 
 export const RevokeTokenParamSchema = z.object({
-  id: z.string().min(1).max(100),
+  id: z.string().min(5).max(100).regex(/^tok_/, 'Token ID must start with tok_'),
 });
 
 // JWT tokens are typically ~300-500 chars; 2 KB is generous but prevents huge payloads

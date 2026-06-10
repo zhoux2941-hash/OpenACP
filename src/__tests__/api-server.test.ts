@@ -1511,7 +1511,7 @@ describe("ApiServer", () => {
       );
       expect(res.status).toBe(401);
       const data = await res.json();
-      expect(data.error.code).toBe("UNAUTHORIZED");
+      expect(data.error.code).toBe("TOKEN_MISSING");
     });
 
     it("returns 401 for requests with wrong token", async () => {

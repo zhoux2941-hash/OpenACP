@@ -100,6 +100,7 @@ describe('auth middleware', () => {
 
     expect(response.statusCode).toBe(401);
     const body = JSON.parse(response.body);
+    expect(body.error.code).toBe('TOKEN_REVOKED');
     expect(body.error.message).toContain('revoked');
   });
 
@@ -111,7 +112,7 @@ describe('auth middleware', () => {
 
     expect(response.statusCode).toBe(401);
     const body = JSON.parse(response.body);
-    expect(body.error.message).toContain('Missing');
+    expect(body.error.code).toBe('TOKEN_MISSING');
   });
 
   it('authenticates via query param token (for SSE)', async () => {
@@ -133,5 +134,26 @@ describe('auth middleware', () => {
     });
 
     expect(response.statusCode).toBe(401);
+    const body = JSON.parse(response.body);
+    expect(body.error.code).toBe('TOKEN_INVALID');
+  });
+
+  it('returns TOKEN_UNKNOWN for valid JWT with unknown token ID', async () => {
+    // Sign a JWT with a sub that was never registered in the store
+    const jwt = signToken(
+      { sub: 'tok_000000000000000000000000', role: 'viewer', rfd: Date.now() / 1000 + 86400 },
+      JWT_SECRET,
+      '1h',
+    );
+
+    const response = await server!.app.inject({
+      method: 'GET',
+      url: '/api/v1/test',
+      headers: { authorization: `Bearer ${jwt}` },
+    });
+
+    expect(response.statusCode).toBe(401);
+    const body = JSON.parse(response.body);
+    expect(body.error.code).toBe('TOKEN_UNKNOWN');
   });
 });

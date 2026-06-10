@@ -1,6 +1,6 @@
 import type { FastifyReply, FastifyRequest, preHandlerHookHandler } from 'fastify';
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import { AuthError } from './error-handler.js';
+import { AuthError, AUTH_ERROR_CODES } from './error-handler.js';
 import { verifyToken } from '../auth/jwt.js';
 import { getRoleScopes } from '../auth/roles.js';
 import type { TokenStore } from '../auth/token-store.js';
@@ -59,7 +59,7 @@ export function createAuthPreHandler(
     }
 
     if (!token) {
-      throw new AuthError('UNAUTHORIZED', 'Missing authentication token');
+      throw new AuthError(AUTH_ERROR_CODES.TOKEN_MISSING, 'Missing authentication token');
     }
 
     // 1. Check secret token (constant-time compare) — full admin access
@@ -75,12 +75,15 @@ export function createAuthPreHandler(
       const jwtSecret = getJwtSecret();
       payload = verifyToken(token, jwtSecret);
     } catch {
-      throw new AuthError('UNAUTHORIZED', 'Invalid authentication token');
+      throw new AuthError(AUTH_ERROR_CODES.TOKEN_INVALID, 'Invalid authentication token');
     }
 
     const stored = tokenStore.get(payload.sub);
-    if (!stored || stored.revoked) {
-      throw new AuthError('UNAUTHORIZED', 'Token has been revoked');
+    if (!stored) {
+      throw new AuthError(AUTH_ERROR_CODES.TOKEN_UNKNOWN, 'Token not found');
+    }
+    if (stored.revoked) {
+      throw new AuthError(AUTH_ERROR_CODES.TOKEN_REVOKED, 'Token has been revoked');
     }
 
     tokenStore.updateLastUsed(payload.sub);
@@ -109,7 +112,7 @@ export function requireScopes(...scopes: string[]): preHandlerHookHandler {
 
     const missing = scopes.filter((s) => !userScopes.includes(s));
     if (missing.length > 0) {
-      throw new AuthError('FORBIDDEN', `Missing scopes: ${missing.join(', ')}`, 403);
+      throw new AuthError(AUTH_ERROR_CODES.MISSING_SCOPES, `Missing scopes: ${missing.join(', ')}`, 403);
     }
   };
 }
@@ -128,7 +131,7 @@ export function requireRole(role: string): preHandlerHookHandler {
     const requiredLevel = roleHierarchy[role] ?? 999;
 
     if (userLevel < requiredLevel) {
-      throw new AuthError('FORBIDDEN', `Requires ${role} role`, 403);
+      throw new AuthError(AUTH_ERROR_CODES.INSUFFICIENT_ROLE, `Requires ${role} role`, 403);
     }
   };
 }

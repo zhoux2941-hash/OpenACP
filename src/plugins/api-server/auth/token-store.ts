@@ -276,9 +276,14 @@ export class TokenStore {
     );
   }
 
-  revokeCode(code: string): void {
-    this.codes.delete(code);
-    this.scheduleSave();
+  /** Removes a code from the store. Returns `true` if the code existed, `false` otherwise. */
+  revokeCode(code: string): boolean {
+    const existed = this.codes.has(code);
+    if (existed) {
+      this.codes.delete(code);
+      this.scheduleSave();
+    }
+    return existed;
   }
 
   /**

@@ -1,7 +1,7 @@
 import { describe, it, expect, afterEach, beforeEach } from 'vitest';
 import { createApiServer } from '../server.js';
 import { TokenStore } from '../auth/token-store.js';
-import { authRoutes } from '../routes/auth.js';
+import { authRoutes, publicAuthRoutes } from '../routes/auth.js';
 import { signToken } from '../auth/jwt.js';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -32,6 +32,11 @@ describe('auth routes', () => {
     server.registerPlugin('/api/v1/auth', async (app) => {
       await authRoutes(app, { tokenStore, getJwtSecret: () => JWT_SECRET });
     });
+
+    // Refresh endpoint — unauthenticated scope (expired JWT in body is the credential)
+    server.registerPlugin('/api/v1/auth', async (app) => {
+      await publicAuthRoutes(app, { tokenStore, getJwtSecret: () => JWT_SECRET });
+    }, { auth: false });
 
     await server.app.ready();
   });
@@ -130,16 +135,18 @@ describe('auth routes', () => {
     it('returns 404 for unknown token', async () => {
       const response = await server!.app.inject({
         method: 'DELETE',
-        url: '/api/v1/auth/tokens/tok_nonexistent',
+        url: '/api/v1/auth/tokens/tok_nonexistent000000000000',
         headers: authHeaders(),
       });
 
       expect(response.statusCode).toBe(404);
+      const body = JSON.parse(response.body);
+      expect(body.error.code).toBe('TOKEN_NOT_FOUND');
     });
   });
 
   describe('POST /api/v1/auth/refresh', () => {
-    it('refreshes an expired-like JWT within deadline', async () => {
+    it('refreshes a JWT within deadline (no auth header needed)', async () => {
       const stored = tokenStore.create({ role: 'operator', name: 'refresh-me', expire: '1h' });
       const jwt = signToken(
         { sub: stored.id, role: 'operator', rfd: Date.now() / 1000 + 86400 },
@@ -150,7 +157,6 @@ describe('auth routes', () => {
       const response = await server!.app.inject({
         method: 'POST',
         url: '/api/v1/auth/refresh',
-        headers: authHeaders(),
         payload: { token: jwt },
       });
 
@@ -159,6 +165,30 @@ describe('auth routes', () => {
       expect(body.tokenId).toBe(stored.id);
       expect(body.accessToken).toBeTruthy();
       expect(typeof body.accessToken).toBe('string');
+    });
+
+    it('refreshes a truly expired JWT without auth header', async () => {
+      const stored = tokenStore.create({ role: 'operator', name: 'expired-refresh', expire: '1h' });
+      // Sign with 1-second expiry
+      const jwt = signToken(
+        { sub: stored.id, role: 'operator', rfd: Date.now() / 1000 + 86400 },
+        JWT_SECRET,
+        '1s',
+      );
+
+      // Wait for the JWT to expire
+      await new Promise((r) => setTimeout(r, 1100));
+
+      const response = await server!.app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/refresh',
+        payload: { token: jwt },
+      });
+
+      expect(response.statusCode).toBe(200);
+      const body = JSON.parse(response.body);
+      expect(body.tokenId).toBe(stored.id);
+      expect(body.accessToken).toBeTruthy();
     });
 
     it('rejects refresh for revoked token', async () => {
@@ -174,11 +204,50 @@ describe('auth routes', () => {
       const response = await server!.app.inject({
         method: 'POST',
         url: '/api/v1/auth/refresh',
-        headers: authHeaders(),
         payload: { token: jwt },
       });
 
       expect(response.statusCode).toBe(401);
+      const body = JSON.parse(response.body);
+      expect(body.error.code).toBe('REFRESH_TOKEN_REVOKED');
+    });
+
+    it('rejects refresh past deadline', async () => {
+      const stored = tokenStore.create({ role: 'operator', name: 'deadline-test', expire: '1h' });
+      // Set rfd in the past
+      const jwt = signToken(
+        { sub: stored.id, role: 'operator', rfd: Date.now() / 1000 - 100 },
+        JWT_SECRET,
+        '1h',
+      );
+
+      const response = await server!.app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/refresh',
+        payload: { token: jwt },
+      });
+
+      expect(response.statusCode).toBe(401);
+      const body = JSON.parse(response.body);
+      expect(body.error.code).toBe('REFRESH_DEADLINE_EXCEEDED');
+    });
+
+    it('rejects refresh with unknown token ID', async () => {
+      const jwt = signToken(
+        { sub: 'tok_000000000000000000000000', role: 'operator', rfd: Date.now() / 1000 + 86400 },
+        JWT_SECRET,
+        '1h',
+      );
+
+      const response = await server!.app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/refresh',
+        payload: { token: jwt },
+      });
+
+      expect(response.statusCode).toBe(401);
+      const body = JSON.parse(response.body);
+      expect(body.error.code).toBe('REFRESH_TOKEN_UNKNOWN');
     });
   });
 
