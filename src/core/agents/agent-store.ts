@@ -8,10 +8,10 @@
  */
 
 import * as fs from "node:fs";
-import * as path from "node:path";
 import { z } from "zod";
 import type { InstalledAgent } from "../types.js";
 import { createChildLogger } from "../utils/log.js";
+import { writeJsonAtomic, backupCorruptFile, cleanupOrphanedTmpFile } from "../utils/json-file.js";
 
 const log = createChildLogger({ module: "agent-store" });
 
@@ -47,6 +47,8 @@ export class AgentStore {
 
   /** Load and validate the store from disk. Starts fresh if file is missing or invalid. */
   load(): void {
+    cleanupOrphanedTmpFile(this.filePath);
+
     if (!fs.existsSync(this.filePath)) {
       this.data = { version: 1, installed: {} };
       return;
@@ -59,10 +61,12 @@ export class AgentStore {
         this.data = result.data;
       } else {
         log.warn({ errors: result.error.issues }, "Invalid agents.json, starting fresh");
+        backupCorruptFile(this.filePath, log);
         this.data = { version: 1, installed: {} };
       }
     } catch (err) {
       log.warn({ err }, "Failed to read agents.json, starting fresh");
+      backupCorruptFile(this.filePath, log);
       this.data = { version: 1, installed: {} };
     }
   }
@@ -99,9 +103,6 @@ export class AgentStore {
    * may contain agent binary paths and environment variables.
    */
   private save(): void {
-    fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
-    const tmpPath = this.filePath + ".tmp";
-    fs.writeFileSync(tmpPath, JSON.stringify(this.data, null, 2), { mode: 0o600 });
-    fs.renameSync(tmpPath, this.filePath);
+    writeJsonAtomic(this.filePath, this.data, { mode: 0o600 });
   }
 }

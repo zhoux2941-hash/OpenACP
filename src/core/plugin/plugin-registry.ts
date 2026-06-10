@@ -1,5 +1,8 @@
 import fs from 'node:fs'
-import path from 'node:path'
+import { createChildLogger } from '../utils/log.js'
+import { readJsonSafe, writeJsonAtomic, backupCorruptFile } from '../utils/json-file.js'
+
+const log = createChildLogger({ module: 'plugin-registry' })
 
 /**
  * Persisted metadata about an installed plugin.
@@ -85,21 +88,31 @@ export class PluginRegistry {
 
   /** Load registry data from disk. Silently starts empty if file doesn't exist. */
   async load(): Promise<void> {
-    try {
-      const content = fs.readFileSync(this.registryPath, 'utf-8')
-      const parsed = JSON.parse(content)
-      if (parsed && typeof parsed.installed === 'object') {
-        this.data = parsed
-      }
-    } catch {
+    const result = readJsonSafe<RegistryData>(this.registryPath)
+
+    if (result.status === 'missing') {
+      this.data = { installed: {} }
+      return
+    }
+
+    if (result.status === 'corrupt') {
+      log.warn({ err: result.error, filePath: this.registryPath }, 'Plugin registry is corrupt, starting fresh')
+      backupCorruptFile(this.registryPath, log)
+      this.data = { installed: {} }
+      return
+    }
+
+    if (result.data && typeof result.data.installed === 'object') {
+      this.data = result.data
+    } else {
+      log.warn({ filePath: this.registryPath }, 'Plugin registry has invalid structure, starting fresh')
+      backupCorruptFile(this.registryPath, log)
       this.data = { installed: {} }
     }
   }
 
-  /** Persist registry data to disk. */
+  /** Persist registry data to disk using atomic write. */
   async save(): Promise<void> {
-    const dir = path.dirname(this.registryPath)
-    fs.mkdirSync(dir, { recursive: true })
-    fs.writeFileSync(this.registryPath, JSON.stringify(this.data, null, 2))
+    writeJsonAtomic(this.registryPath, this.data)
   }
 }

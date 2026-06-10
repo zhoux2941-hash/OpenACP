@@ -1,6 +1,6 @@
 import fs from 'node:fs'
-import path from 'node:path'
 import { createChildLogger } from '../../core/utils/log.js'
+import { readJsonSafe, writeJsonAtomic } from '../../core/utils/json-file.js'
 import type { TunnelProvider } from './provider.js'
 import { TunnelKeepAlive } from './keepalive.js'
 import { CloudflareTunnelProvider } from './providers/cloudflare.js'
@@ -360,11 +360,17 @@ export class TunnelRegistry {
    * survive a restart, so restored tunnels are session-less until an agent claims them.
    */
   async restore(): Promise<void> {
-    if (!fs.existsSync(this.registryPath)) return
+    const result = readJsonSafe<PersistedEntry[]>(this.registryPath)
 
-    try {
-      const raw = JSON.parse(fs.readFileSync(this.registryPath, 'utf-8')) as PersistedEntry[]
-      log.info({ count: raw.length }, 'Restoring tunnels')
+    if (result.status === 'missing') return
+
+    if (result.status === 'corrupt') {
+      log.warn({ err: result.error, filePath: this.registryPath }, 'Failed to read tunnels.json')
+      return
+    }
+
+    const raw = result.data
+    log.info({ count: raw.length }, 'Restoring tunnels')
 
       // Only restore user tunnels — system tunnel is registered separately by TunnelService.start().
       // sessionId is intentionally omitted on restore: sessions don't survive a restart.
@@ -385,9 +391,6 @@ export class TunnelRegistry {
           log.warn({ port: userEntries[i].port, err: reason.message }, 'Failed to restore tunnel')
         }
       }
-    } catch (err) {
-      log.warn({ err: (err as Error).message }, 'Failed to read tunnels.json')
-    }
   }
 
   private createProvider(name: string): TunnelProvider {
@@ -434,9 +437,7 @@ export class TunnelRegistry {
     }))
 
     try {
-      const dir = path.dirname(this.registryPath)
-      fs.mkdirSync(dir, { recursive: true })
-      fs.writeFileSync(this.registryPath, JSON.stringify(data, null, 2))
+      writeJsonAtomic(this.registryPath, data)
     } catch (err) {
       log.error({ err: (err as Error).message }, 'Failed to save tunnels.json')
     }

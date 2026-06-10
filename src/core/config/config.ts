@@ -6,6 +6,7 @@ import { randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { applyMigrations } from "./config-migrations.js";
 import { createChildLogger } from "../utils/log.js";
+import { backupCorruptFile } from "../utils/json-file.js";
 import type { SettingsManager } from "../plugin/settings-manager.js";
 const log = createChildLogger({ module: "config" });
 
@@ -146,7 +147,26 @@ export class ConfigManager extends EventEmitter {
       process.exit(1);
     }
 
-    const raw = JSON.parse(fs.readFileSync(this.configPath, "utf-8"));
+    // Clean up orphaned tmp files from prior interrupted ConfigManager.save() calls
+    try {
+      for (const f of fs.readdirSync(path.dirname(this.configPath))) {
+        if (f.startsWith(path.basename(this.configPath) + ".tmp.")) {
+          fs.unlinkSync(path.join(path.dirname(this.configPath), f));
+        }
+      }
+    } catch { /* directory listing failed — non-fatal */ }
+
+    let raw: Record<string, unknown>;
+    try {
+      raw = JSON.parse(fs.readFileSync(this.configPath, "utf-8"));
+    } catch (err) {
+      backupCorruptFile(this.configPath, log);
+      log.error(
+        { configPath: this.configPath, err },
+        "Config file is corrupt (invalid JSON). A backup has been saved as config.json.bak. Please fix or delete config.json and restart.",
+      );
+      process.exit(1);
+    }
 
     // Auto-migrate before validation — transforms old config shapes to current schema
     const { changed: configUpdated } = applyMigrations(raw, undefined, { configDir: path.dirname(this.configPath) });

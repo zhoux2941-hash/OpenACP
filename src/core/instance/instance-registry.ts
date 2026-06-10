@@ -1,6 +1,10 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { readJsonSafe, writeJsonAtomic } from '../utils/json-file.js'
+import { createChildLogger } from '../utils/log.js'
+
+const log = createChildLogger({ module: 'instance-registry' })
 
 /** An entry in the instance registry mapping an instance ID to its root directory. */
 export interface InstanceRegistryEntry {
@@ -30,15 +34,21 @@ export class InstanceRegistry {
 
   /** Load the registry from disk. If the file is missing or corrupt, starts fresh. */
   load(): void {
-    try {
-      const raw = fs.readFileSync(this.registryPath, 'utf-8')
-      const parsed = JSON.parse(raw) as RegistryData
-      if (parsed.version === 1 && parsed.instances) {
-        this.data = parsed
-        this.deduplicate()
-      }
-    } catch {
-      // File doesn't exist or invalid — start fresh
+    const result = readJsonSafe<RegistryData>(this.registryPath)
+
+    if (result.status === 'missing') return
+
+    if (result.status === 'corrupt') {
+      log.warn({ err: result.error, filePath: this.registryPath }, 'Instance registry is corrupt, starting fresh')
+      return
+    }
+
+    const parsed = result.data
+    if (parsed.version === 1 && parsed.instances) {
+      this.data = parsed
+      this.deduplicate()
+    } else {
+      log.warn({ filePath: this.registryPath }, 'Instance registry has invalid structure, starting fresh')
     }
   }
 
@@ -59,11 +69,9 @@ export class InstanceRegistry {
     }
   }
 
-  /** Persist the registry to disk, creating parent directories if needed. */
+  /** Persist the registry to disk atomically, creating parent directories if needed. */
   save(): void {
-    const dir = path.dirname(this.registryPath)
-    fs.mkdirSync(dir, { recursive: true })
-    fs.writeFileSync(this.registryPath, JSON.stringify(this.data, null, 2))
+    writeJsonAtomic(this.registryPath, this.data)
   }
 
   /** Add or update an instance entry in the registry. Does not persist — call save() after. */

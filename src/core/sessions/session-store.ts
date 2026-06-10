@@ -1,7 +1,7 @@
 import fs from "node:fs";
-import path from "node:path";
 import type { SessionRecord } from "../types.js";
 import { createChildLogger } from "../utils/log.js";
+import { readJsonSafe, writeJsonAtomic, backupCorruptFile, cleanupOrphanedTmpFile } from "../utils/json-file.js";
 
 const log = createChildLogger({ module: "session-store" });
 
@@ -143,14 +143,7 @@ export class JsonFileSessionStore implements SessionStore {
       version: 1,
       sessions: Object.fromEntries(this.records),
     };
-    const dir = path.dirname(this.filePath);
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-    // Write to a temp file first, then atomically rename into place.
-    // This prevents sessions.json from being left in a corrupt state if the
-    // process is killed (SIGKILL, OOM) while the write is in progress.
-    const tmpPath = `${this.filePath}.tmp`;
-    fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2));
-    fs.renameSync(tmpPath, this.filePath);
+    writeJsonAtomic(this.filePath, data);
   }
 
   /** Clean up timers and process listeners. Call on shutdown to prevent leaks. */
@@ -166,33 +159,30 @@ export class JsonFileSessionStore implements SessionStore {
   }
 
   private load(): void {
-    // Remove any orphaned temp file left by a previous interrupted write.
-    // If the crash happened before the rename, sessions.json is still the last
-    // good state and the .tmp file is stale — safe to delete.
-    try { fs.unlinkSync(`${this.filePath}.tmp`); } catch { /* not present */ }
+    cleanupOrphanedTmpFile(this.filePath);
 
-    if (!fs.existsSync(this.filePath)) return;
-    try {
-      const raw = JSON.parse(
-        fs.readFileSync(this.filePath, "utf-8"),
-      ) as StoreFile;
-      if (raw.version !== 1) {
-        log.warn(
-          { version: raw.version },
-          "Unknown session store version, skipping load",
-        );
-        return;
-      }
-      for (const [id, record] of Object.entries(raw.sessions)) {
-        this.records.set(id, this.migrateRecord(record));
-      }
-      log.debug({ count: this.records.size }, "Loaded session records");
-    } catch (err) {
-      log.error({ err }, "Failed to load session store, backing up corrupt file");
-      try {
-        fs.renameSync(this.filePath, `${this.filePath}.bak`);
-      } catch { /* best effort */ }
+    const result = readJsonSafe<StoreFile>(this.filePath);
+
+    if (result.status === "missing") return;
+
+    if (result.status === "corrupt") {
+      log.error({ err: result.error }, "Failed to load session store, backing up corrupt file");
+      backupCorruptFile(this.filePath, log);
+      return;
     }
+
+    const raw = result.data;
+    if (raw.version !== 1) {
+      log.warn(
+        { version: raw.version },
+        "Unknown session store version, skipping load",
+      );
+      return;
+    }
+    for (const [id, record] of Object.entries(raw.sessions)) {
+      this.records.set(id, this.migrateRecord(record));
+    }
+    log.debug({ count: this.records.size }, "Loaded session records");
   }
 
   /**

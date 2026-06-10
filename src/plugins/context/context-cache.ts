@@ -2,6 +2,9 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import * as crypto from "node:crypto";
 import type { ContextResult } from "./context-provider.js";
+import { createChildLogger } from "../../core/utils/log.js";
+
+const log = createChildLogger({ module: "context-cache" });
 
 // Building context from checkpoints or history involves disk reads and markdown rendering.
 // Cache results on disk for 1 hour so repeated agent switches to the same context are fast.
@@ -34,7 +37,12 @@ export class ContextCache {
       const stat = fs.statSync(fp);
       if (Date.now() - stat.mtimeMs > this.ttlMs) { fs.unlinkSync(fp); return null; }
       return JSON.parse(fs.readFileSync(fp, "utf-8")) as ContextResult;
-    } catch { return null; }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+        log.debug({ repoPath, queryKey, err }, "Cache entry corrupt or unreadable, treating as miss");
+      }
+      return null;
+    }
   }
 
   set(repoPath: string, queryKey: string, result: ContextResult): void {

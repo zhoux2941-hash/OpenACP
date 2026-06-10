@@ -1,6 +1,9 @@
-import { readFile, writeFile } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import type { StoredToken, CreateTokenOpts, StoredCode, CreateCodeOpts } from './types.js';
+import { readJsonSafe, writeJsonAtomic, backupCorruptFile, cleanupOrphanedTmpFile } from '../../../core/utils/json-file.js';
+import { createChildLogger } from '../../../core/utils/log.js';
+
+const log = createChildLogger({ module: 'token-store' });
 
 // After this window expires the token can no longer be refreshed and the user must re-authenticate.
 // 7 days is a deliberate balance: long enough that a session-idle app does not surprise the user,
@@ -50,35 +53,40 @@ export class TokenStore {
 
   /** Loads token and code state from disk. Safe to call at startup; missing file is not an error. */
   async load(): Promise<void> {
-    try {
-      const data = await readFile(this.filePath, 'utf-8');
-      let parsed: { tokens: StoredToken[]; codes?: StoredCode[] };
-      try {
-        parsed = JSON.parse(data) as { tokens: StoredToken[]; codes?: StoredCode[] };
-      } catch {
-        console.warn(`[TokenStore] Failed to parse ${this.filePath} — retaining existing tokens`);
-        return;
-      }
-      this.tokens.clear();
-      let needsMigration = false;
-      for (const token of parsed.tokens) {
-        // Migrate tokens created before identitySecret was introduced
-        if (!token.identitySecret) {
-          token.identitySecret = randomBytes(16).toString('hex');
-          needsMigration = true;
-        }
-        this.tokens.set(token.id, token);
-      }
-      // Persist migrated secrets so they survive the next restart
-      if (needsMigration) this.scheduleSave();
-      this.codes.clear();
-      for (const code of parsed.codes ?? []) {
-        this.codes.set(code.code, code);
-      }
-    } catch {
-      // File does not exist yet — start with empty store
+    cleanupOrphanedTmpFile(this.filePath);
+
+    const result = readJsonSafe<{ tokens: StoredToken[]; codes?: StoredCode[] }>(this.filePath);
+
+    if (result.status === 'missing') {
       this.tokens.clear();
       this.codes.clear();
+      return;
+    }
+
+    if (result.status === 'corrupt') {
+      log.warn({ err: result.error, filePath: this.filePath }, 'Token store file is corrupt, starting fresh');
+      backupCorruptFile(this.filePath, log);
+      this.tokens.clear();
+      this.codes.clear();
+      return;
+    }
+
+    const parsed = result.data;
+    this.tokens.clear();
+    let needsMigration = false;
+    for (const token of parsed.tokens ?? []) {
+      // Migrate tokens created before identitySecret was introduced
+      if (!token.identitySecret) {
+        token.identitySecret = randomBytes(16).toString('hex');
+        needsMigration = true;
+      }
+      this.tokens.set(token.id, token);
+    }
+    // Persist migrated secrets so they survive the next restart
+    if (needsMigration) this.scheduleSave();
+    this.codes.clear();
+    for (const code of parsed.codes ?? []) {
+      this.codes.set(code.code, code);
     }
   }
 
@@ -87,7 +95,7 @@ export class TokenStore {
       tokens: Array.from(this.tokens.values()),
       codes: Array.from(this.codes.values()),
     };
-    await writeFile(this.filePath, JSON.stringify(data, null, 2), 'utf-8');
+    writeJsonAtomic(this.filePath, data);
   }
 
   /**

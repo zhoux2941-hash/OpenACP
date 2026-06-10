@@ -1,7 +1,10 @@
-import fs from 'node:fs'
 import path from 'node:path'
 import type { SettingsAPI } from './types.js'
 import type { ZodSchema } from 'zod'
+import { readJsonSafe, writeJsonAtomic } from '../utils/json-file.js'
+import { createChildLogger } from '../utils/log.js'
+
+const log = createChildLogger({ module: 'settings-manager' })
 
 /** Result of validating plugin settings against a Zod schema. */
 export interface ValidationResult {
@@ -34,12 +37,12 @@ export class SettingsManager {
   /** Load a plugin's settings from disk. Returns empty object if file doesn't exist. */
   async loadSettings(pluginName: string): Promise<Record<string, unknown>> {
     const settingsPath = this.getSettingsPath(pluginName)
-    try {
-      const content = fs.readFileSync(settingsPath, 'utf-8')
-      return JSON.parse(content)
-    } catch {
-      return {}
+    const result = readJsonSafe<Record<string, unknown>>(settingsPath)
+    if (result.status === 'ok') return result.data
+    if (result.status === 'corrupt') {
+      log.warn({ err: result.error, pluginName, settingsPath }, 'Plugin settings file is corrupt, using defaults')
     }
+    return {}
   }
 
   /** Validate settings against a Zod schema. Returns valid if no schema is provided. */
@@ -89,20 +92,20 @@ class SettingsAPIImpl implements SettingsAPI {
 
   private readFile(): Record<string, unknown> {
     if (this.cache !== null) return this.cache
-    try {
-      const content = fs.readFileSync(this.settingsPath, 'utf-8')
-      this.cache = JSON.parse(content)
-      return this.cache!
-    } catch {
-      this.cache = {}
+    const result = readJsonSafe<Record<string, unknown>>(this.settingsPath)
+    if (result.status === 'ok') {
+      this.cache = result.data
       return this.cache
     }
+    if (result.status === 'corrupt') {
+      log.warn({ err: result.error, settingsPath: this.settingsPath }, 'Plugin settings file is corrupt, using defaults')
+    }
+    this.cache = {}
+    return this.cache
   }
 
   private writeFile(data: Record<string, unknown>): void {
-    const dir = path.dirname(this.settingsPath)
-    fs.mkdirSync(dir, { recursive: true })
-    fs.writeFileSync(this.settingsPath, JSON.stringify(data, null, 2))
+    writeJsonAtomic(this.settingsPath, data)
     this.cache = data
   }
 

@@ -1,6 +1,10 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import type { PluginStorage } from './types.js'
+import { readJsonSafe, writeJsonAtomic, backupCorruptFile } from '../utils/json-file.js'
+import { createChildLogger } from '../utils/log.js'
+
+const log = createChildLogger({ module: 'plugin-storage' })
 
 /**
  * File-backed key-value store for a single plugin.
@@ -24,16 +28,17 @@ export class PluginStorageImpl implements PluginStorage {
   }
 
   private readKv(): Record<string, unknown> {
-    try {
-      const raw = fs.readFileSync(this.kvPath, 'utf-8')
-      return JSON.parse(raw) as Record<string, unknown>
-    } catch {
-      return {}
+    const result = readJsonSafe<Record<string, unknown>>(this.kvPath)
+    if (result.status === 'ok') return result.data
+    if (result.status === 'corrupt') {
+      log.warn({ err: result.error, filePath: this.kvPath }, 'Plugin storage is corrupt, starting fresh')
+      backupCorruptFile(this.kvPath, log)
     }
+    return {}
   }
 
   private writeKv(data: Record<string, unknown>): void {
-    fs.writeFileSync(this.kvPath, JSON.stringify(data), 'utf-8')
+    writeJsonAtomic(this.kvPath, data)
   }
 
   async get<T>(key: string): Promise<T | undefined> {

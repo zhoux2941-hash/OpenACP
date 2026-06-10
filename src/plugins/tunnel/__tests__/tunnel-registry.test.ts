@@ -490,6 +490,8 @@ describe('TunnelRegistry — restore', () => {
 
   it('skips restore when tunnels.json does not exist', async () => {
     vi.mocked(fs.existsSync).mockReturnValue(false)
+    const enoent = Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+    vi.mocked(fs.readFileSync).mockImplementation(() => { throw enoent })
 
     const registry = new TunnelRegistry({ registryPath: '/tmp/test-tunnels.json' })
     await registry.restore()

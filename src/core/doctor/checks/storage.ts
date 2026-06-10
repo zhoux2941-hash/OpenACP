@@ -6,6 +6,7 @@
 
 import * as fs from "node:fs";
 import type { DoctorCheck, CheckResult } from "../types.js";
+import { writeJsonAtomic } from "../../utils/json-file.js";
 
 export const storageCheck: DoctorCheck = {
   name: "Storage",
@@ -46,7 +47,7 @@ export const storageCheck: DoctorCheck = {
             fixable: true,
             fixRisk: "risky",
             fix: async () => {
-              fs.writeFileSync(ctx.sessionsPath, JSON.stringify({ version: 1, sessions: {} }, null, 2));
+              writeJsonAtomic(ctx.sessionsPath, { version: 1, sessions: {} });
               return { success: true, message: "reset sessions file" };
             },
           });
@@ -58,7 +59,7 @@ export const storageCheck: DoctorCheck = {
           fixable: true,
           fixRisk: "risky",
           fix: async () => {
-            fs.writeFileSync(ctx.sessionsPath, JSON.stringify({ version: 1, sessions: {} }, null, 2));
+            writeJsonAtomic(ctx.sessionsPath, { version: 1, sessions: {} });
             return { success: true, message: "reset sessions file" };
           },
         });

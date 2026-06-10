@@ -1,0 +1,20 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(pnpm build:*)",
+      "Bash(export PATH=\"$PATH:/c/Program Files/nodejs:/c/Users/123/AppData/Roaming/npm:/c/Users/123/AppData/Local/pnpm\")",
+      "Bash(npx tsc:*)",
+      "Bash(cmd.exe /c \"cd /d D:\\\\L1\\\\my-worktrees\\\\repo-21\\\\opus-bench-repo-21-opus-20260610-212634 && pnpm build 2>&1\")",
+      "Bash(cmd.exe /c \"where pnpm 2>&1 && where node 2>&1\" 2>&1)",
+      "Bash(echo $PATH)",
+      "Bash(export PATH=\"/e/nodejs:/c/Users/123/AppData/Roaming/npm:$PATH\")",
+      "Bash(export PATH=/e/nodejs:/c/Users/123/AppData/Roaming/npm:$PATH)",
+      "Bash(npm ls:*)",
+      "Bash(corepack enable:*)",
+      "Bash(pnpm install:*)",
+      "Bash(npm install:*)",
+      "Bash(npx pnpm:*)",
+      "Bash(npx vitest:*)"
+    ]
+  }
+}

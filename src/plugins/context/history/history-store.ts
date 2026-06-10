@@ -1,6 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { SessionHistory } from "./types.js";
+import { createChildLogger } from "../../../core/utils/log.js";
+
+const log = createChildLogger({ module: "history-store" });
 
 /**
  * Persists session history to disk as one JSON file per session.
@@ -22,7 +25,11 @@ export class HistoryStore {
     try {
       const raw = await fs.promises.readFile(filePath, "utf-8");
       return JSON.parse(raw) as SessionHistory;
-    } catch {
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+        return null;
+      }
+      log.warn({ sessionId, err }, "Failed to read session history, treating as missing");
       return null;
     }
   }
