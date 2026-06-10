@@ -79,8 +79,13 @@ export function createAuthPreHandler(
     }
 
     const stored = tokenStore.get(payload.sub);
-    if (!stored || stored.revoked) {
-      throw new AuthError('UNAUTHORIZED', 'Token has been revoked');
+    if (!stored) {
+      // Token ID not in store — could be cleaned up, never issued, or from another instance.
+      // Use UNAUTHORIZED (not TOKEN_REVOKED) so the caller knows it was never recognized.
+      throw new AuthError('UNAUTHORIZED', 'Token not found or has expired');
+    }
+    if (stored.revoked) {
+      throw new AuthError('TOKEN_REVOKED', 'Token has been revoked');
     }
 
     tokenStore.updateLastUsed(payload.sub);

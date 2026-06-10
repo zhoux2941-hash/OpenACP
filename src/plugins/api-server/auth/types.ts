@@ -52,8 +52,8 @@ export interface TokenInfo {
 }
 
 /**
- * A one-time authorization code stored until exchange.
- * The code is a 32-char hex string; it becomes unusable after `expiresAt` or first use.
+ * A one-time authorization code stored until exchange or revocation.
+ * The code is a 32-char hex string; it becomes unusable after `expiresAt`, first use, or revocation.
  */
 export interface StoredCode {
   code: string;
@@ -65,6 +65,8 @@ export interface StoredCode {
   createdAt: string;
   expiresAt: string;
   used: boolean;
+  /** Flag-based revocation — mirrors StoredToken.revoked so revoked codes can be distinguished from unknown ones. */
+  revoked: boolean;
 }
 
 export interface CreateCodeOpts {
@@ -75,3 +77,13 @@ export interface CreateCodeOpts {
   /** How long the code itself is valid; defaults to 30 minutes. */
   codeTtlMs?: number;
 }
+
+/**
+ * Discriminated result from `TokenStore.exchangeCode()`.
+ *
+ * Callers map each failure reason to a specific error code so the client
+ * can distinguish "code not found" from "already used" or "expired".
+ */
+export type ExchangeResult =
+  | { ok: true; code: StoredCode }
+  | { ok: false; reason: 'not_found' | 'used' | 'expired' | 'revoked' };

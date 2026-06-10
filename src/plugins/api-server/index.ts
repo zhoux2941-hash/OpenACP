@@ -318,37 +318,31 @@ function createApiServerPlugin(): OpenACPPlugin {
       // on the same prefix safe — each call creates an independent scope with its own hooks.
       server.registerPlugin('/api/v1/auth', async (app) => {
         const { ExchangeCodeBodySchema } = await import('./schemas/auth.js')
-        const { signToken } = await import('./auth/jwt.js')
-        const { parseDuration } = await import('./auth/token-store.js')
+        const { issueTokenFromStore } = await import('./routes/auth.js')
         const { AuthError } = await import('./middleware/error-handler.js')
 
         app.post('/exchange', {
           config: { rateLimit: { max: 5, timeWindow: '1 minute' } },
         }, async (request, reply) => {
           const body = ExchangeCodeBodySchema.parse(request.body)
-          const code = tokenStore.exchangeCode(body.code)
-          if (!code) {
-            throw new AuthError('INVALID_CODE', 'Code is invalid, expired, or already used', 401)
+          const result = tokenStore.exchangeCode(body.code)
+          if (!result.ok) {
+            const errorMap: Record<string, [string, string]> = {
+              not_found: ['CODE_INVALID', 'Code is invalid'],
+              used: ['CODE_USED', 'Code has already been used'],
+              expired: ['CODE_EXPIRED', 'Code has expired'],
+              revoked: ['CODE_REVOKED', 'Code has been revoked'],
+            }
+            const [code, message] = errorMap[result.reason]
+            throw new AuthError(code, message, 401)
           }
-          const token = tokenStore.create({
-            role: code.role,
-            name: code.name,
-            expire: code.expire,
-            scopes: code.scopes,
-          })
-          const rfd = new Date(token.refreshDeadline).getTime() / 1000
-          const accessToken = signToken(
-            { sub: token.id, role: token.role, scopes: token.scopes, rfd },
-            jwtSecret,
-            code.expire,
-          )
-          return reply.send({
-            accessToken,
-            tokenId: token.id,
-            expiresAt: new Date(Date.now() + parseDuration(code.expire)).toISOString(),
-            refreshDeadline: token.refreshDeadline,
-            identitySecret: token.identitySecret,
-          })
+          const tokenInfo = issueTokenFromStore(tokenStore, {
+            role: result.code.role,
+            name: result.code.name,
+            expire: result.code.expire,
+            scopes: result.code.scopes,
+          }, jwtSecret)
+          return reply.send(tokenInfo)
         })
       }, { auth: false })
 

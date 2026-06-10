@@ -4,8 +4,7 @@ import { createApiServer } from '../server.js'
 import type { ApiServerInstance } from '../server.js'
 import { authRoutes } from '../routes/auth.js'
 import { ExchangeCodeBodySchema } from '../schemas/auth.js'
-import { signToken } from '../auth/jwt.js'
-import { parseDuration } from '../auth/token-store.js'
+import { issueTokenFromStore } from '../routes/auth.js'
 import { AuthError } from '../middleware/error-handler.js'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -36,6 +35,7 @@ describe('TokenStore — codes', () => {
     expect(code.name).toBe('test-code')
     expect(code.expire).toBe('24h')
     expect(code.used).toBe(false)
+    expect(code.revoked).toBe(false)
   })
 
   it('creates code with 30-minute TTL by default', () => {
@@ -58,36 +58,78 @@ describe('TokenStore — codes', () => {
     expect(store.getCode('nonexistent')).toBeUndefined()
   })
 
-  it('exchanges code: marks used and returns true', () => {
+  it('exchanges code: returns ok result with used flag', () => {
     const created = store.createCode({ role: 'admin', name: 'test', expire: '24h' })
     const result = store.exchangeCode(created.code)
-    expect(result).toBeDefined()
-    expect(result!.used).toBe(true)
-    // second exchange fails
-    expect(store.exchangeCode(created.code)).toBeUndefined()
+    expect(result.ok).toBe(true)
+    if (result.ok) {
+      expect(result.code.used).toBe(true)
+    }
+    // second exchange returns used reason
+    const second = store.exchangeCode(created.code)
+    expect(second.ok).toBe(false)
+    if (!second.ok) {
+      expect(second.reason).toBe('used')
+    }
   })
 
-  it('exchange fails for expired code', () => {
+  it('exchange returns expired for expired code', () => {
     vi.useFakeTimers()
     const code = store.createCode({ role: 'admin', name: 'test', expire: '24h' })
     vi.advanceTimersByTime(31 * 60 * 1000) // 31 minutes
-    expect(store.exchangeCode(code.code)).toBeUndefined()
+    const result = store.exchangeCode(code.code)
+    expect(result.ok).toBe(false)
+    if (!result.ok) {
+      expect(result.reason).toBe('expired')
+    }
     vi.useRealTimers()
   })
 
-  it('lists only active codes (not used, not expired)', () => {
+  it('exchange returns revoked for revoked code', () => {
+    const code = store.createCode({ role: 'admin', name: 'test', expire: '24h' })
+    store.revokeCode(code.code)
+    const result = store.exchangeCode(code.code)
+    expect(result.ok).toBe(false)
+    if (!result.ok) {
+      expect(result.reason).toBe('revoked')
+    }
+  })
+
+  it('exchange returns not_found for unknown code', () => {
+    const result = store.exchangeCode('a'.repeat(32))
+    expect(result.ok).toBe(false)
+    if (!result.ok) {
+      expect(result.reason).toBe('not_found')
+    }
+  })
+
+  it('lists only active codes (not used, not expired, not revoked)', () => {
     const c1 = store.createCode({ role: 'admin', name: 'c1', expire: '24h' })
     store.createCode({ role: 'admin', name: 'c2', expire: '24h' })
+    const c3 = store.createCode({ role: 'admin', name: 'c3', expire: '24h' })
     store.exchangeCode(c1.code) // mark used
+    store.revokeCode(c3.code) // mark revoked
     const active = store.listCodes()
     expect(active).toHaveLength(1)
     expect(active[0].name).toBe('c2')
   })
 
-  it('revokes unused code', () => {
+  it('revokeCode flags code (not delete) and returns true', () => {
     const code = store.createCode({ role: 'admin', name: 'test', expire: '24h' })
-    store.revokeCode(code.code)
+    const result = store.revokeCode(code.code)
+    expect(result).toBe(true)
+    // Code is still in store but revoked — getCode filters it out
     expect(store.getCode(code.code)).toBeUndefined()
+    // exchangeCode returns revoked reason
+    const exchangeResult = store.exchangeCode(code.code)
+    expect(exchangeResult.ok).toBe(false)
+    if (!exchangeResult.ok) {
+      expect(exchangeResult.reason).toBe('revoked')
+    }
+  })
+
+  it('revokeCode returns false for unknown code', () => {
+    expect(store.revokeCode('a'.repeat(32))).toBe(false)
   })
 
   it('persists codes to disk and reloads', async () => {
@@ -102,13 +144,15 @@ describe('TokenStore — codes', () => {
     store2.destroy()
   })
 
-  it('cleanup removes expired and used codes', () => {
+  it('cleanup removes expired, used, and expired-revoked codes', () => {
     vi.useFakeTimers()
     const c1 = store.createCode({ role: 'admin', name: 'used', expire: '24h' })
     store.createCode({ role: 'admin', name: 'expired', expire: '24h', codeTtlMs: 1000 })
     store.createCode({ role: 'admin', name: 'active', expire: '24h' })
+    const c4 = store.createCode({ role: 'admin', name: 'revoked-expired', expire: '24h', codeTtlMs: 1000 })
     store.exchangeCode(c1.code)
-    vi.advanceTimersByTime(2000) // expire the short-TTL code
+    store.revokeCode(c4.code)
+    vi.advanceTimersByTime(2000) // expire the short-TTL codes
     store.cleanup()
     const remaining = store.listCodes()
     expect(remaining).toHaveLength(1)
@@ -147,29 +191,24 @@ describe('Auth code endpoints', () => {
     server.registerPlugin('/api/v1/auth', async (app) => {
       app.post('/exchange', async (request, reply) => {
         const body = ExchangeCodeBodySchema.parse(request.body)
-        const code = store.exchangeCode(body.code)
-        if (!code) {
-          throw new AuthError('INVALID_CODE', 'Code is invalid, expired, or already used', 401)
+        const result = store.exchangeCode(body.code)
+        if (!result.ok) {
+          const errorMap: Record<string, [string, string]> = {
+            not_found: ['CODE_INVALID', 'Code is invalid'],
+            used: ['CODE_USED', 'Code has already been used'],
+            expired: ['CODE_EXPIRED', 'Code has expired'],
+            revoked: ['CODE_REVOKED', 'Code has been revoked'],
+          }
+          const [code, message] = errorMap[result.reason]
+          throw new AuthError(code, message, 401)
         }
-        const token = store.create({
-          role: code.role,
-          name: code.name,
-          expire: code.expire,
-          scopes: code.scopes,
-        })
-        const rfd = new Date(token.refreshDeadline).getTime() / 1000
-        const accessToken = signToken(
-          { sub: token.id, role: token.role, scopes: token.scopes, rfd },
-          JWT_SECRET,
-          code.expire,
-        )
-        return reply.send({
-          accessToken,
-          tokenId: token.id,
-          expiresAt: new Date(Date.now() + parseDuration(code.expire)).toISOString(),
-          refreshDeadline: token.refreshDeadline,
-          identitySecret: token.identitySecret,
-        })
+        const tokenInfo = issueTokenFromStore(store, {
+          role: result.code.role,
+          name: result.code.name,
+          expire: result.code.expire,
+          scopes: result.code.scopes,
+        }, JWT_SECRET)
+        return reply.send(tokenInfo)
       })
     }, { auth: false })
 
@@ -228,7 +267,7 @@ describe('Auth code endpoints', () => {
     expect(body.refreshDeadline).toBeDefined()
   })
 
-  it('POST /api/v1/auth/exchange rejects used code (one-time only)', async () => {
+  it('POST /api/v1/auth/exchange rejects used code with CODE_USED', async () => {
     const createRes = await server.app.inject({
       method: 'POST',
       url: '/api/v1/auth/codes',
@@ -250,15 +289,17 @@ describe('Auth code endpoints', () => {
       payload: { code },
     })
     expect(second.statusCode).toBe(401)
+    expect(second.json().error.code).toBe('CODE_USED')
   })
 
-  it('POST /api/v1/auth/exchange rejects invalid code', async () => {
+  it('POST /api/v1/auth/exchange rejects invalid code with CODE_INVALID', async () => {
     const res = await server.app.inject({
       method: 'POST',
       url: '/api/v1/auth/exchange',
       payload: { code: 'a'.repeat(32) },
     })
     expect(res.statusCode).toBe(401)
+    expect(res.json().error.code).toBe('CODE_INVALID')
   })
 
   it('GET /api/v1/auth/codes lists active codes', async () => {
@@ -306,6 +347,17 @@ describe('Auth code endpoints', () => {
       payload: { code },
     })
     expect(exchangeRes.statusCode).toBe(401)
+    expect(exchangeRes.json().error.code).toBe('CODE_REVOKED')
+  })
+
+  it('DELETE /api/v1/auth/codes/:code returns 404 for unknown code', async () => {
+    const res = await server.app.inject({
+      method: 'DELETE',
+      url: `/api/v1/auth/codes/${'a'.repeat(32)}`,
+      headers: { authorization: `Bearer ${SECRET}` },
+    })
+    expect(res.statusCode).toBe(404)
+    expect(res.json().error.code).toBe('CODE_NOT_FOUND')
   })
 })
 

@@ -2,9 +2,9 @@ import type { FastifyInstance } from 'fastify';
 import { CreateTokenBodySchema, RevokeTokenParamSchema, RefreshBodySchema, CreateCodeBodySchema, RevokeCodeParamSchema } from '../schemas/auth.js';
 import { signToken, verifyForRefresh } from '../auth/jwt.js';
 import { parseDuration, type TokenStore } from '../auth/token-store.js';
-import { getRoleScopes } from '../auth/roles.js';
 import { AuthError, NotFoundError } from '../middleware/error-handler.js';
-import { requireScopes, requireRole } from '../middleware/auth.js';
+import { requireScopes } from '../middleware/auth.js';
+import type { TokenInfo } from '../auth/types.js';
 
 export interface AuthRouteDeps {
   tokenStore: TokenStore;
@@ -15,6 +15,34 @@ export interface AuthRouteDeps {
    * does not hard-depend on identity — if identity is not loaded, this returns undefined.
    */
   getIdentityService?: () => { getUser(userId: string): Promise<{ displayName: string } | undefined> } | undefined;
+}
+
+/**
+ * Creates a stored token record, signs a JWT, and returns the full TokenInfo response.
+ *
+ * Shared by `POST /tokens` (direct creation) and `POST /exchange` (code-based creation)
+ * to keep the issuance logic in one place.
+ */
+export function issueTokenFromStore(
+  tokenStore: TokenStore,
+  opts: { role: string; name: string; expire: string; scopes?: string[] },
+  jwtSecret: string,
+): TokenInfo {
+  const stored = tokenStore.create(opts);
+  const durationMs = parseDuration(opts.expire);
+  const rfd = new Date(stored.refreshDeadline).getTime() / 1000;
+  const accessToken = signToken(
+    { sub: stored.id, role: stored.role, scopes: stored.scopes, rfd },
+    jwtSecret,
+    opts.expire,
+  );
+  return {
+    tokenId: stored.id,
+    accessToken,
+    expiresAt: new Date(Date.now() + durationMs).toISOString(),
+    refreshDeadline: stored.refreshDeadline,
+    identitySecret: stored.identitySecret,
+  };
 }
 
 /**
@@ -46,31 +74,12 @@ export async function authRoutes(
       throw new AuthError('FORBIDDEN', 'Only secret token can create new tokens', 403);
     }
     const body = CreateTokenBodySchema.parse(request.body);
-    const stored = tokenStore.create({
+    return issueTokenFromStore(tokenStore, {
       role: body.role,
       name: body.name,
       expire: body.expire,
       scopes: body.scopes,
-    });
-
-    const durationMs = parseDuration(body.expire);
-    const rfd = new Date(stored.refreshDeadline).getTime() / 1000;
-
-    const accessToken = signToken(
-      { sub: stored.id, role: stored.role, scopes: stored.scopes, rfd },
-      getJwtSecret(),
-      body.expire,
-    );
-
-    const expiresAt = new Date(Date.now() + durationMs).toISOString();
-
-    return {
-      tokenId: stored.id,
-      accessToken,
-      expiresAt,
-      refreshDeadline: stored.refreshDeadline,
-      identitySecret: stored.identitySecret,
-    };
+    }, getJwtSecret());
   });
 
   // GET /tokens — list active tokens
@@ -115,16 +124,20 @@ export async function authRoutes(
       throw new AuthError('UNAUTHORIZED', 'Invalid token for refresh');
     }
 
-    // Check refresh deadline
+    // Check refresh deadline — once past, the user must re-authenticate.
     const now = Date.now() / 1000;
     if (now > payload.rfd) {
-      throw new AuthError('UNAUTHORIZED', 'Refresh deadline exceeded, re-authenticate required');
+      throw new AuthError('REFRESH_EXPIRED', 'Refresh deadline exceeded, re-authentication required');
     }
 
-    // Check if revoked
+    // Check token existence and revocation separately so the caller
+    // can distinguish "token unknown" from "token revoked".
     const stored = tokenStore.get(payload.sub);
-    if (!stored || stored.revoked) {
-      throw new AuthError('UNAUTHORIZED', 'Token has been revoked');
+    if (!stored) {
+      throw new AuthError('UNAUTHORIZED', 'Token not found — may have been cleaned up');
+    }
+    if (stored.revoked) {
+      throw new AuthError('TOKEN_REVOKED', 'Token has been revoked');
     }
 
     // Compute original duration from the token's exp - iat
@@ -174,10 +187,10 @@ export async function authRoutes(
     };
   });
 
-  // POST /codes — generate one-time code (secret token only)
-  app.post('/codes', {
-    preHandler: [requireRole('admin')],
-  }, async (request, reply) => {
+  // POST /codes — generate one-time code (secret token only).
+  // The inline secret-type check is stricter than any role check, so no
+  // separate role preHandler is needed.
+  app.post('/codes', async (request, reply) => {
     if (request.auth.type !== 'secret') {
       throw new AuthError('FORBIDDEN', 'Only secret token can create codes', 403);
     }
@@ -209,7 +222,10 @@ export async function authRoutes(
     preHandler: [requireScopes('auth:manage')],
   }, async (request, reply) => {
     const { code } = RevokeCodeParamSchema.parse(request.params);
-    tokenStore.revokeCode(code);
-    return reply.send({ revoked: true, code });
+    const existed = tokenStore.revokeCode(code);
+    if (!existed) {
+      throw new NotFoundError('CODE_NOT_FOUND', `Code ${code.slice(0, 8)}... not found`);
+    }
+    return reply.send({ revoked: true, code: code.slice(0, 8) + '...' });
   });
 }

@@ -82,7 +82,7 @@ describe('auth middleware', () => {
     expect(body.auth.role).toBe('operator');
   });
 
-  it('rejects revoked token with 401', async () => {
+  it('rejects revoked token with TOKEN_REVOKED', async () => {
     const stored = tokenStore.create({ role: 'viewer', name: 'revoked-token', expire: '1h' });
     const jwt = signToken(
       { sub: stored.id, role: 'viewer', rfd: Date.now() / 1000 + 86400 },
@@ -100,7 +100,28 @@ describe('auth middleware', () => {
 
     expect(response.statusCode).toBe(401);
     const body = JSON.parse(response.body);
+    expect(body.error.code).toBe('TOKEN_REVOKED');
     expect(body.error.message).toContain('revoked');
+  });
+
+  it('returns UNAUTHORIZED for unknown token ID (not TOKEN_REVOKED)', async () => {
+    // Sign a JWT with a token ID that was never created
+    const jwt = signToken(
+      { sub: 'tok_never_existed_12345', role: 'viewer', rfd: Date.now() / 1000 + 86400 },
+      JWT_SECRET,
+      '1h',
+    );
+
+    const response = await server!.app.inject({
+      method: 'GET',
+      url: '/api/v1/test',
+      headers: { authorization: `Bearer ${jwt}` },
+    });
+
+    expect(response.statusCode).toBe(401);
+    const body = JSON.parse(response.body);
+    expect(body.error.code).toBe('UNAUTHORIZED');
+    expect(body.error.message).toContain('not found');
   });
 
   it('returns 401 when no token is provided', async () => {

@@ -161,7 +161,7 @@ describe('auth routes', () => {
       expect(typeof body.accessToken).toBe('string');
     });
 
-    it('rejects refresh for revoked token', async () => {
+    it('rejects refresh for revoked token with TOKEN_REVOKED', async () => {
       const stored = tokenStore.create({ role: 'operator', name: 'revoke-then-refresh', expire: '1h' });
       const jwt = signToken(
         { sub: stored.id, role: 'operator', rfd: Date.now() / 1000 + 86400 },
@@ -179,6 +179,49 @@ describe('auth routes', () => {
       });
 
       expect(response.statusCode).toBe(401);
+      const body = JSON.parse(response.body);
+      expect(body.error.code).toBe('TOKEN_REVOKED');
+    });
+
+    it('rejects refresh for unknown token ID with UNAUTHORIZED', async () => {
+      const jwt = signToken(
+        { sub: 'tok_never_existed_999', role: 'operator', rfd: Date.now() / 1000 + 86400 },
+        JWT_SECRET,
+        '1h',
+      );
+
+      const response = await server!.app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/refresh',
+        headers: authHeaders(),
+        payload: { token: jwt },
+      });
+
+      expect(response.statusCode).toBe(401);
+      const body = JSON.parse(response.body);
+      expect(body.error.code).toBe('UNAUTHORIZED');
+      expect(body.error.message).toContain('not found');
+    });
+
+    it('rejects refresh past deadline with REFRESH_EXPIRED', async () => {
+      const stored = tokenStore.create({ role: 'operator', name: 'past-deadline', expire: '1h' });
+      // Sign a JWT with rfd in the past
+      const jwt = signToken(
+        { sub: stored.id, role: 'operator', rfd: Date.now() / 1000 - 3600 },
+        JWT_SECRET,
+        '1h',
+      );
+
+      const response = await server!.app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/refresh',
+        headers: authHeaders(),
+        payload: { token: jwt },
+      });
+
+      expect(response.statusCode).toBe(401);
+      const body = JSON.parse(response.body);
+      expect(body.error.code).toBe('REFRESH_EXPIRED');
     });
   });
 

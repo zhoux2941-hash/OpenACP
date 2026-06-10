@@ -1,0 +1,13 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(npx tsc:*)",
+      "Bash(pnpm tsc:*)",
+      "Bash(node_modules/.bin/tsc --noEmit)",
+      "Bash(npm list:*)",
+      "Bash(corepack enable:*)",
+      "Bash(corepack prepare:*)",
+      "Bash(npm install:*)"
+    ]
+  }
+}

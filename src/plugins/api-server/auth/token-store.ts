@@ -1,6 +1,6 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
-import type { StoredToken, CreateTokenOpts, StoredCode, CreateCodeOpts } from './types.js';
+import type { StoredToken, CreateTokenOpts, StoredCode, CreateCodeOpts, ExchangeResult } from './types.js';
 
 // After this window expires the token can no longer be refreshed and the user must re-authenticate.
 // 7 days is a deliberate balance: long enough that a session-idle app does not surprise the user,
@@ -73,6 +73,11 @@ export class TokenStore {
       if (needsMigration) this.scheduleSave();
       this.codes.clear();
       for (const code of parsed.codes ?? []) {
+        // Migrate codes created before the revoked field was introduced
+        if (code.revoked === undefined) {
+          code.revoked = false;
+          needsMigration = true;
+        }
         this.codes.set(code.code, code);
       }
     } catch {
@@ -238,6 +243,7 @@ export class TokenStore {
       createdAt: now.toISOString(),
       expiresAt: new Date(now.getTime() + ttl).toISOString(),
       used: false,
+      revoked: false,
     };
     this.codes.set(code, stored);
     this.scheduleSave();
@@ -246,39 +252,54 @@ export class TokenStore {
 
   getCode(code: string): StoredCode | undefined {
     const stored = this.codes.get(code);
-    if (!stored) return undefined;
-    if (stored.used) return undefined;
+    if (!stored || stored.used || stored.revoked) return undefined;
     if (new Date(stored.expiresAt).getTime() < Date.now()) return undefined;
     return stored;
   }
 
   /**
-   * Atomically marks a code as used and returns it.
+   * Atomically marks a code as used and returns it as an ExchangeResult.
    *
-   * Returns undefined if the code is unknown, already used, or expired.
-   * The one-time-use flag is set before returning, so concurrent calls for the
-   * same code will only succeed once.
+   * Returns a discriminated result so callers can distinguish failure modes:
+   * - `not_found`: code string does not exist in the store
+   * - `used`: code was already exchanged
+   * - `expired`: code's TTL has elapsed
+   * - `revoked`: code was explicitly revoked via `revokeCode()`
+   *
+   * On success the one-time-use flag is set before returning, so concurrent
+   * calls for the same code will only succeed once.
    */
-  exchangeCode(code: string): StoredCode | undefined {
+  exchangeCode(code: string): ExchangeResult {
     const stored = this.codes.get(code);
-    if (!stored) return undefined;
-    if (stored.used) return undefined;
-    if (new Date(stored.expiresAt).getTime() < Date.now()) return undefined;
+    if (!stored) return { ok: false, reason: 'not_found' };
+    if (stored.revoked) return { ok: false, reason: 'revoked' };
+    if (stored.used) return { ok: false, reason: 'used' };
+    if (new Date(stored.expiresAt).getTime() < Date.now()) return { ok: false, reason: 'expired' };
     stored.used = true;
     this.scheduleSave();
-    return stored;
+    return { ok: true, code: stored };
   }
 
   listCodes(): StoredCode[] {
     const now = Date.now();
     return [...this.codes.values()].filter(
-      (c) => !c.used && new Date(c.expiresAt).getTime() > now,
+      (c) => !c.used && !c.revoked && new Date(c.expiresAt).getTime() > now,
     );
   }
 
-  revokeCode(code: string): void {
-    this.codes.delete(code);
+  /**
+   * Marks a code as revoked (flag-based, like token revocation).
+   *
+   * Returns true if the code existed and was flagged, false if not found.
+   * Retaining the record lets the exchange endpoint return `CODE_REVOKED`
+   * instead of the generic `CODE_INVALID`.
+   */
+  revokeCode(code: string): boolean {
+    const stored = this.codes.get(code);
+    if (!stored) return false;
+    stored.revoked = true;
     this.scheduleSave();
+    return true;
   }
 
   /**
@@ -296,6 +317,8 @@ export class TokenStore {
       }
     }
     for (const [code, stored] of this.codes) {
+      // Remove used and expired codes immediately; revoked codes are retained
+      // until their TTL expires so the CODE_REVOKED error can be returned.
       if (stored.used || new Date(stored.expiresAt).getTime() < now) {
         this.codes.delete(code);
       }
