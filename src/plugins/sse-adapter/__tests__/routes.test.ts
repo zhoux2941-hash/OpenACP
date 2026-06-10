@@ -122,6 +122,46 @@ describe('SSE Routes', () => {
 
       expect(response.statusCode).toBe(400);
     });
+
+    it('returns 403 when middleware blocks the message', async () => {
+      deps.core.handleMessageInSession.mockResolvedValue(null);
+
+      const response = await app.inject({
+        method: 'POST',
+        url: '/sessions/sess-1/prompt',
+        payload: { prompt: 'Hello' },
+      });
+
+      expect(response.statusCode).toBe(403);
+      expect(response.json().error.code).toBe('MESSAGE_BLOCKED');
+    });
+
+    it('returns 400 for unknown responseAdapterId', async () => {
+      const response = await app.inject({
+        method: 'POST',
+        url: '/sessions/sess-1/prompt',
+        payload: { prompt: 'Hello', responseAdapterId: 'nonexistent' },
+      });
+
+      expect(response.statusCode).toBe(400);
+      expect(response.json().error.code).toBe('ADAPTER_NOT_CONNECTED');
+    });
+
+    it('preserves null responseAdapterId (suppress response)', async () => {
+      const response = await app.inject({
+        method: 'POST',
+        url: '/sessions/sess-1/prompt',
+        payload: { prompt: 'Hello', responseAdapterId: null },
+      });
+
+      expect(response.statusCode).toBe(200);
+      expect(deps.core.handleMessageInSession).toHaveBeenCalledWith(
+        expect.any(Object),
+        expect.any(Object),
+        expect.any(Object),
+        expect.objectContaining({ responseAdapterId: null }),
+      );
+    });
   });
 
   describe('POST /sessions/:sessionId/cancel', () => {

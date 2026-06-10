@@ -346,6 +346,128 @@ describe('session routes', () => {
 
       expect(response.statusCode).toBe(400);
     });
+
+    it('returns 400 for unknown sourceAdapterId', async () => {
+      const response = await app.inject({
+        method: 'POST',
+        url: '/api/v1/sessions/sess-1/prompt',
+        payload: { prompt: 'Hello!', sourceAdapterId: 'nonexistent' },
+      });
+
+      expect(response.statusCode).toBe(400);
+      const body = JSON.parse(response.body);
+      expect(body.error.code).toBe('ADAPTER_NOT_CONNECTED');
+    });
+
+    it('returns 400 for unknown responseAdapterId', async () => {
+      const response = await app.inject({
+        method: 'POST',
+        url: '/api/v1/sessions/sess-1/prompt',
+        payload: { prompt: 'Hello!', responseAdapterId: 'nonexistent' },
+      });
+
+      expect(response.statusCode).toBe(400);
+      const body = JSON.parse(response.body);
+      expect(body.error.code).toBe('ADAPTER_NOT_CONNECTED');
+    });
+
+    it('accepts sourceAdapterId "api" without adapter check (pseudo-adapter)', async () => {
+      const response = await app.inject({
+        method: 'POST',
+        url: '/api/v1/sessions/sess-1/prompt',
+        payload: { prompt: 'Hello!', sourceAdapterId: 'api' },
+      });
+
+      expect(response.statusCode).toBe(200);
+    });
+
+    it('preserves null responseAdapterId (suppress response)', async () => {
+      const response = await app.inject({
+        method: 'POST',
+        url: '/api/v1/sessions/sess-1/prompt',
+        payload: { prompt: 'Hello!', responseAdapterId: null },
+      });
+
+      expect(response.statusCode).toBe(200);
+      expect(deps.core.handleMessageInSession).toHaveBeenCalledWith(
+        expect.any(Object),
+        expect.any(Object),
+        expect.any(Object),
+        expect.objectContaining({ responseAdapterId: null }),
+      );
+    });
+
+    it('defaults responseAdapterId to "sse" when SSE adapter is connected', async () => {
+      (deps.core.adapters as Map<string, any>).set('sse', {});
+
+      const response = await app.inject({
+        method: 'POST',
+        url: '/api/v1/sessions/sess-1/prompt',
+        payload: { prompt: 'Hello!' },
+      });
+
+      expect(response.statusCode).toBe(200);
+      expect(deps.core.handleMessageInSession).toHaveBeenCalledWith(
+        expect.any(Object),
+        expect.any(Object),
+        expect.any(Object),
+        expect.objectContaining({ responseAdapterId: 'sse' }),
+      );
+    });
+
+    it('defaults responseAdapterId to "api" when no SSE adapter is connected', async () => {
+      // Empty adapters map — no SSE adapter
+      const response = await app.inject({
+        method: 'POST',
+        url: '/api/v1/sessions/sess-1/prompt',
+        payload: { prompt: 'Hello!' },
+      });
+
+      expect(response.statusCode).toBe(200);
+      expect(deps.core.handleMessageInSession).toHaveBeenCalledWith(
+        expect.any(Object),
+        expect.any(Object),
+        expect.any(Object),
+        expect.objectContaining({ responseAdapterId: 'api' }),
+      );
+    });
+
+    it('returns 403 when middleware blocks the message', async () => {
+      (deps.core.handleMessageInSession as any).mockResolvedValue(null);
+
+      const response = await app.inject({
+        method: 'POST',
+        url: '/api/v1/sessions/sess-1/prompt',
+        payload: { prompt: 'Hello!' },
+      });
+
+      expect(response.statusCode).toBe(403);
+      const body = JSON.parse(response.body);
+      expect(body.error.code).toBe('MESSAGE_BLOCKED');
+    });
+
+    it('returns 400 for invalid base64 attachment data', async () => {
+      // fileService getter must not throw for this test — mock it
+      Object.defineProperty(deps.core, 'fileService', {
+        get: () => ({
+          saveFile: vi.fn().mockResolvedValue({ type: 'file', filePath: '/tmp/f', fileName: 'f.txt', mimeType: 'text/plain', size: 10 }),
+        }),
+        configurable: true,
+      });
+
+      const response = await app.inject({
+        method: 'POST',
+        url: '/api/v1/sessions/sess-1/prompt',
+        payload: {
+          prompt: 'Hello!',
+          attachments: [{ fileName: 'test.txt', mimeType: 'text/plain', data: 'not-valid-base64!!!' }],
+        },
+      });
+
+      expect(response.statusCode).toBe(400);
+      const body = JSON.parse(response.body);
+      expect(body.error.code).toBe('INVALID_ATTACHMENT_DATA');
+    });
   });
 
   describe('POST /api/v1/sessions/:sessionId/permission', () => {

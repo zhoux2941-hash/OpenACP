@@ -722,7 +722,7 @@ describe("ApiServer", () => {
 
     expect(res.status).toBe(400);
     const data = await res.json();
-    expect(data.error).toContain("cancelled");
+    expect(data.error.message).toContain("cancelled");
   });
 
   it("POST /api/sessions/:id/prompt returns 400 for missing prompt", async () => {

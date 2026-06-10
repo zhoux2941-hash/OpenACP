@@ -1,14 +1,13 @@
 import type { FastifyInstance } from 'fastify';
 import type { RouteDeps } from './types.js';
-import { AuthError, BadRequestError, NotFoundError, ServiceUnavailableError } from '../middleware/error-handler.js';
+import { BadRequestError, NotFoundError, ServiceUnavailableError } from '../middleware/error-handler.js';
 import { requireScopes } from '../middleware/auth.js';
-import { resolveAttachments } from './attachment-utils.js';
+import { resolvePrompt, executePrompt, resolveDefaultResponseAdapterId } from './prompt-handler.js';
 import {
   SessionIdParamSchema,
   ConfigIdParamSchema,
   CreateSessionBodySchema,
   AdoptSessionBodySchema,
-  PromptBodySchema,
   PermissionResponseBodySchema,
   DangerousModeBodySchema,
   UpdateSessionBodySchema,
@@ -216,66 +215,16 @@ export async function sessionRoutes(
     '/:sessionId/prompt',
     { preHandler: requireScopes('sessions:prompt'), bodyLimit: 115_000_000 },
     async (request, reply) => {
+      const resolved = await resolvePrompt(deps.core, request, reply, {
+        // Route responses to SSE when available; headless API sessions
+        // fall back to 'api' (no event delivery, but prompt still executes)
+        defaultResponseAdapterId: resolveDefaultResponseAdapterId(deps.core.adapters),
+        // API endpoint supports lazy resume so historical sessions can be
+        // prompted after a server restart (agent is respawned on demand)
+        allowLazyResume: true,
+      });
       const { sessionId: rawId } = SessionIdParamSchema.parse(request.params);
-      const sessionId = decodeURIComponent(rawId);
-      const session = await deps.core.getOrResumeSessionById(sessionId);
-      if (!session) {
-        throw new NotFoundError(
-          'SESSION_NOT_FOUND',
-          `Session "${sessionId}" not found`,
-        );
-      }
-
-      if (
-        session.status === 'cancelled' ||
-        session.status === 'finished' ||
-        session.status === 'error'
-      ) {
-        return reply.status(400).send({ error: `Session is ${session.status}` });
-      }
-
-      const body = PromptBodySchema.parse(request.body);
-
-      // Decode base64 attachments and persist via FileService when provided
-      let attachments;
-      if (body.attachments?.length) {
-        let fileService;
-        try {
-          fileService = deps.core.fileService;
-        } catch {
-          throw new ServiceUnavailableError(
-            'FILE_SERVICE_UNAVAILABLE',
-            'File attachments are not supported: file-service plugin is not loaded',
-          );
-        }
-        attachments = await resolveAttachments(fileService, sessionId, body.attachments);
-      }
-
-      const sourceAdapterId = body.sourceAdapterId ?? 'sse';
-      const userId = (request as any).auth?.tokenId ?? 'api';
-
-      // Use 'api' as channelId so auto-register creates identity with source='api',
-      // matching POST /identity/setup. Response routing still uses sourceAdapterId ('sse')
-      // because 'api' is not an adapter — it's just the identity namespace.
-      const result = await deps.core.handleMessageInSession(
-        session,
-        { channelId: 'api', userId, text: body.prompt, attachments },
-        { channelUser: { channelId: 'api', userId } },
-        {
-          externalTurnId: body.turnId,
-          // Preserve null (suppress response) but fall back to sourceAdapterId when
-          // responseAdapterId is not specified, since 'api' has no adapter to route to.
-          responseAdapterId: body.responseAdapterId !== undefined ? body.responseAdapterId : sourceAdapterId,
-        },
-      );
-
-      // handleMessageInSession returns undefined when a middleware (e.g. security) blocks
-      // the message. Surface this as a 403 so the caller knows it was rejected.
-      if (!result) {
-        throw new AuthError('MESSAGE_BLOCKED', 'Message was blocked by a middleware plugin.', 403);
-      }
-
-      return { ok: true, sessionId, queueDepth: result.queueDepth, turnId: result.turnId };
+      return executePrompt(deps.core, resolved, decodeURIComponent(rawId));
     },
   );
 

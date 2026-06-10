@@ -1,0 +1,17 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(printf '%s' 'IyBSZWZhY3RvciBQbGFuOiBQT1NUIC9hcGkvdjEvc2Vzc2lvbnMvOmlkL3Byb21wdCBhbmQgU1NFIGNvdW50ZXJwYXJ0CgojIyBFeGVjdXRpdmUgU3VtbWFyeQoKVGhpcyByZWZhY3RvcmluZyB1bnRhbmdsZXMgdGhlIHByb21wdCBoYW5kbGluZyBwaXBlbGluZSBieSBleHRyYWN0aW5nIHNoYXJlZCBsb2dpYyBpbnRvIGEgY29tbW9uIHV0aWxpdHksIGZpeGluZyBjcml0aWNhbCBidWdzIChkZWFkIG1pZGRsZXdhcmUtYmxvY2tpbmcgY2hlY2ssIHdyb25nIHNvdXJjZUFkYXB0ZXJJZCBkZWZhdWx0cyksIGFuZCBhbGlnbmluZyB0aGUgU1NFIGFuZCBBUEkgZW5kcG9pbnRzIHNvIHRoZXkgc2hhcmUgaWRlbnRpY2FsIHZhbGlkYXRpb24gYW5kIHJvdXRpbmcgc2VtYW50aWNzLgo=')",
+      "Bash(pnpm build:*)",
+      "Read(//e/nodejs/**)",
+      "Bash(npx --version)",
+      "Bash(npx tsc:*)",
+      "Bash(corepack enable:*)",
+      "Bash(corepack prepare:*)",
+      "Bash(npm install:*)",
+      "Bash(pnpm install:*)",
+      "Bash(pnpm test:*)",
+      "Bash(npx vitest:*)"
+    ]
+  }
+}

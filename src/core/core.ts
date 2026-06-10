@@ -538,7 +538,7 @@ export class OpenACPCore {
     message: { channelId: string; userId: string; text: string; attachments?: Attachment[] },
     initialMeta?: Record<string, unknown>,
     options?: { externalTurnId?: string; responseAdapterId?: string | null },
-  ): Promise<{ turnId: string; queueDepth: number }> {
+  ): Promise<{ turnId: string; queueDepth: number } | null> {
     const turnId = options?.externalTurnId ?? nanoid(8);
     const meta: TurnMeta = { turnId, ...initialMeta };
 
@@ -560,7 +560,9 @@ export class OpenACPCore {
         payload,
         async (p) => p,
       );
-      if (!result) return { turnId, queueDepth: session.queueDepth };
+      // null = middleware blocked the message (e.g. security plugin rejected it).
+      // Callers surface this as 403 so the client knows the prompt was rejected.
+      if (!result) return null;
       text = result.text;
       attachments = result.attachments;
       enrichedMeta = (result as any).meta as TurnMeta ?? meta;

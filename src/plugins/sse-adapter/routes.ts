@@ -3,12 +3,11 @@ import type { OpenACPCore } from '../../core/core.js';
 import type { ConnectionManager } from './connection-manager.js';
 import type { EventBuffer } from './event-buffer.js';
 import type { CommandRegistry } from '../../core/command-registry.js';
-import { NotFoundError, BadRequestError, ServiceUnavailableError } from '../api-server/middleware/error-handler.js';
+import { NotFoundError, BadRequestError } from '../api-server/middleware/error-handler.js';
 import { requireScopes } from '../api-server/middleware/auth.js';
-import { resolveAttachments } from '../api-server/routes/attachment-utils.js';
+import { resolvePrompt, executePrompt } from '../api-server/routes/prompt-handler.js';
 import {
   SessionIdParamSchema,
-  PromptBodySchema,
   PermissionResponseBodySchema,
 } from '../api-server/schemas/sessions.js';
 import { ExecuteCommandBodySchema } from '../api-server/schemas/commands.js';
@@ -105,46 +104,15 @@ export async function sseRoutes(app: FastifyInstance, deps: SSERouteDeps): Promi
     '/sessions/:sessionId/prompt',
     { preHandler: requireScopes('sessions:prompt'), bodyLimit: 115_000_000 },
     async (request, reply) => {
+      const resolved = await resolvePrompt(deps.core, request, reply, {
+        // SSE endpoint always routes responses back to the SSE stream
+        defaultResponseAdapterId: 'sse',
+        // SSE clients must be connected to a live session; lazy resume
+        // would create a session with no SSE connection to receive events
+        allowLazyResume: false,
+      });
       const { sessionId: rawId } = SessionIdParamSchema.parse(request.params);
-      const sessionId = decodeParam(rawId);
-
-      const session = deps.core.sessionManager.getSession(sessionId);
-      if (!session) {
-        throw new NotFoundError('SESSION_NOT_FOUND', `Session "${sessionId}" not found`);
-      }
-
-      if (session.status === 'cancelled' || session.status === 'finished' || session.status === 'error') {
-        return reply.status(400).send({ error: `Session is ${session.status}` });
-      }
-
-      const body = PromptBodySchema.parse(request.body);
-
-      // Decode base64 attachments and persist via FileService when provided
-      let attachments;
-      if (body.attachments?.length) {
-        let fileService;
-        try {
-          fileService = deps.core.fileService;
-        } catch {
-          throw new ServiceUnavailableError(
-            'FILE_SERVICE_UNAVAILABLE',
-            'File attachments are not supported: file-service plugin is not loaded',
-          );
-        }
-        attachments = await resolveAttachments(fileService, sessionId, body.attachments);
-      }
-
-      const userId = (request as any).auth?.tokenId ?? 'api';
-      const { turnId, queueDepth } = await deps.core.handleMessageInSession(
-        session,
-        { channelId: 'api', userId, text: body.prompt, attachments },
-        { channelUser: { channelId: 'api', userId } },
-        // Route response back to the SSE adapter; 'api' is the identity namespace,
-        // not an adapter name, so responseAdapterId must be explicit.
-        { responseAdapterId: 'sse' },
-      );
-
-      return { ok: true, sessionId, queueDepth, turnId };
+      return executePrompt(deps.core, resolved, decodeParam(rawId));
     },
   );
 

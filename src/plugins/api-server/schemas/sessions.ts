@@ -47,9 +47,9 @@ export type AttachmentInput = z.infer<typeof AttachmentInputSchema>;
 export const PromptBodySchema = z.object({
   // 100 KB limit — prevents memory exhaustion / DoS via enormous payloads
   prompt: z.string().min(1).max(100_000),
-  // Multi-adapter routing fields
-  sourceAdapterId: z.string().optional(),
-  responseAdapterId: z.string().nullable().optional(),
+  // Multi-adapter routing fields — min(1) prevents empty strings that match no adapter
+  sourceAdapterId: z.string().min(1).max(200).optional(),
+  responseAdapterId: z.string().min(1).max(200).nullable().optional(),
   // Optional file attachments; each decoded and stored via FileService
   attachments: z.array(AttachmentInputSchema).max(10).optional(),
   // Client-provided turnId to avoid SSE echo race condition
