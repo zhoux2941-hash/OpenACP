@@ -76,7 +76,7 @@ function createMockDeps(overrides: Partial<RouteDeps> = {}): RouteDeps {
       agentCatalog: {
         resolve: vi.fn().mockReturnValue({ workingDirectory: '/tmp/test' }),
       },
-      adapters: new Map(),
+      adapters: new Map([['sse', {} as any]]),
       createSession: vi.fn().mockResolvedValue(mockSession),
       adoptSession: vi.fn().mockResolvedValue({ ok: true, sessionId: 'sess-1' }),
       archiveSession: vi.fn().mockResolvedValue({ ok: true }),
@@ -88,7 +88,7 @@ function createMockDeps(overrides: Partial<RouteDeps> = {}): RouteDeps {
         getAvailableAgents: vi.fn().mockReturnValue([]),
       },
       eventBus: { emit: vi.fn() },
-      handleMessageInSession: vi.fn().mockResolvedValue({ turnId: 'test-turn', queueDepth: 0 }),
+      handleMessageInSession: vi.fn().mockResolvedValue({ turnId: 'test-turn', queueDepth: 0, blocked: false }),
     } as any,
     topicManager: undefined,
     startedAt: Date.now(),

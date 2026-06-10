@@ -3,7 +3,7 @@ import type { OpenACPCore } from '../../core/core.js';
 import type { ConnectionManager } from './connection-manager.js';
 import type { EventBuffer } from './event-buffer.js';
 import type { CommandRegistry } from '../../core/command-registry.js';
-import { NotFoundError, BadRequestError, ServiceUnavailableError } from '../api-server/middleware/error-handler.js';
+import { NotFoundError, BadRequestError, AuthError, ServiceUnavailableError } from '../api-server/middleware/error-handler.js';
 import { requireScopes } from '../api-server/middleware/auth.js';
 import { resolveAttachments } from '../api-server/routes/attachment-utils.js';
 import {
@@ -135,16 +135,19 @@ export async function sseRoutes(app: FastifyInstance, deps: SSERouteDeps): Promi
       }
 
       const userId = (request as any).auth?.tokenId ?? 'api';
-      const { turnId, queueDepth } = await deps.core.handleMessageInSession(
+      const result = await deps.core.handleMessageInSession(
         session,
         { channelId: 'api', userId, text: body.prompt, attachments },
         { channelUser: { channelId: 'api', userId } },
-        // Route response back to the SSE adapter; 'api' is the identity namespace,
-        // not an adapter name, so responseAdapterId must be explicit.
-        { responseAdapterId: 'sse' },
+        // SSE adapter owns both source and response routing; 'api' is the identity namespace.
+        { sourceAdapterId: 'sse', responseAdapterId: 'sse' },
       );
 
-      return { ok: true, sessionId, queueDepth, turnId };
+      if (result.blocked) {
+        throw new AuthError('MESSAGE_BLOCKED', 'Message was blocked by a middleware plugin.', 403);
+      }
+
+      return { ok: true, sessionId, queueDepth: result.queueDepth, turnId: result.turnId };
     },
   );
 

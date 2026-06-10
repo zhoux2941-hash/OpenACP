@@ -1,0 +1,22 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(pnpm build:*)",
+      "Bash(npx tsc:*)",
+      "Bash(./node_modules/.bin/tsc --noEmit)",
+      "Bash(ls \"D:\\\\L1\\\\my-worktrees\\\\repo-17\\\\opus-bench-repo-17-opus-20260610-212346\\\\node_modules/.bin/tsc\"*)",
+      "Bash(node -e \"console.log\\(process.env.PATH?.split\\('';''\\).slice\\(0,10\\).join\\(''\\\\n''\\)\\)\")",
+      "Bash(where pnpm:*)",
+      "Bash(where npm:*)",
+      "Read(//e/nodejs//**)",
+      "Bash(node -e \"const p=require\\(''./package.json''\\); console.log\\(p.packageManager\\)\")",
+      "Bash(/e/nodejs/corepack.cmd enable:*)",
+      "Bash(/e/nodejs/corepack.cmd pnpm:*)",
+      "Read(//c/Users/123/AppData/Roaming/npm/**)",
+      "Read(//c/Users/123/AppData/Local/pnpm/**)",
+      "Read(//c/Users/123/**)",
+      "Bash(COREPACK_ENABLE_AUTO_PIN=0 node /e/nodejs/node_modules/corepack/dist/corepack.js pnpm install)",
+      "Bash(./node_modules/.bin/vitest run:*)"
+    ]
+  }
+}

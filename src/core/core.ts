@@ -537,8 +537,13 @@ export class OpenACPCore {
     session: Session,
     message: { channelId: string; userId: string; text: string; attachments?: Attachment[] },
     initialMeta?: Record<string, unknown>,
-    options?: { externalTurnId?: string; responseAdapterId?: string | null },
-  ): Promise<{ turnId: string; queueDepth: number }> {
+    options?: {
+      externalTurnId?: string;
+      responseAdapterId?: string | null;
+      /** Override message.channelId for TurnRouting.sourceAdapterId (e.g. 'sse' when the prompt arrives via the SSE adapter). */
+      sourceAdapterId?: string;
+    },
+  ): Promise<{ turnId: string; queueDepth: number; blocked: boolean }> {
     const turnId = options?.externalTurnId ?? nanoid(8);
     const meta: TurnMeta = { turnId, ...initialMeta };
 
@@ -560,19 +565,19 @@ export class OpenACPCore {
         payload,
         async (p) => p,
       );
-      if (!result) return { turnId, queueDepth: session.queueDepth };
+      if (!result) return { turnId, queueDepth: session.queueDepth, blocked: true };
       text = result.text;
       attachments = result.attachments;
       enrichedMeta = (result as any).meta as TurnMeta ?? meta;
     }
 
     const routing: TurnRouting = {
-      sourceAdapterId: message.channelId,
+      sourceAdapterId: options?.sourceAdapterId ?? message.channelId,
       responseAdapterId: options?.responseAdapterId,
     };
     await this._dispatchToSession(session, text, attachments, routing, turnId, enrichedMeta);
 
-    return { turnId, queueDepth: session.queueDepth };
+    return { turnId, queueDepth: session.queueDepth, blocked: false };
   }
 
   // --- Unified Session Creation Pipeline ---

@@ -39,7 +39,7 @@ const AttachmentInputSchema = z.object({
     .string()
     .regex(/^[a-zA-Z0-9][a-zA-Z0-9!#$&\-^_]*\/[a-zA-Z0-9][a-zA-Z0-9!#$&\-^_.+]*$/, 'mimeType must be a valid MIME type')
     .max(200),
-  data: z.string().max(15_000_000), // ~10 MB base64 ≈ 13.3 MB string
+  data: z.string().max(14_000_000), // 10 MB decoded ≈ 13.98 MB base64; padded to 14 MB
 });
 
 export type AttachmentInput = z.infer<typeof AttachmentInputSchema>;

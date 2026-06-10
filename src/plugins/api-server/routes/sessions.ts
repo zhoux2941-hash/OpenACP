@@ -251,27 +251,38 @@ export async function sessionRoutes(
         attachments = await resolveAttachments(fileService, sessionId, body.attachments);
       }
 
-      const sourceAdapterId = body.sourceAdapterId ?? 'sse';
+      // Resolve routing: sourceAdapterId marks the message origin for events/history;
+      // effectiveResponseTarget determines which adapter renders the agent response.
+      const sourceAdapterId = body.sourceAdapterId ?? 'api';
+      const effectiveResponseTarget = body.responseAdapterId !== undefined
+        ? body.responseAdapterId
+        : sourceAdapterId === 'api' ? 'sse' : sourceAdapterId;
+
+      // Validate target adapter exists (null = suppress, always valid)
+      if (effectiveResponseTarget !== null && !deps.core.adapters.has(effectiveResponseTarget)) {
+        const available = Array.from(deps.core.adapters.keys()).join(', ') || 'none';
+        throw new BadRequestError(
+          'UNKNOWN_RESPONSE_ADAPTER',
+          `Response adapter "${effectiveResponseTarget}" is not registered (available: ${available})`,
+        );
+      }
+
       const userId = (request as any).auth?.tokenId ?? 'api';
 
       // Use 'api' as channelId so auto-register creates identity with source='api',
-      // matching POST /identity/setup. Response routing still uses sourceAdapterId ('sse')
-      // because 'api' is not an adapter — it's just the identity namespace.
+      // matching POST /identity/setup. sourceAdapterId flows into TurnRouting separately.
       const result = await deps.core.handleMessageInSession(
         session,
         { channelId: 'api', userId, text: body.prompt, attachments },
         { channelUser: { channelId: 'api', userId } },
         {
           externalTurnId: body.turnId,
-          // Preserve null (suppress response) but fall back to sourceAdapterId when
-          // responseAdapterId is not specified, since 'api' has no adapter to route to.
-          responseAdapterId: body.responseAdapterId !== undefined ? body.responseAdapterId : sourceAdapterId,
+          sourceAdapterId,
+          responseAdapterId: effectiveResponseTarget,
         },
       );
 
-      // handleMessageInSession returns undefined when a middleware (e.g. security) blocks
-      // the message. Surface this as a 403 so the caller knows it was rejected.
-      if (!result) {
+      if (result.blocked) {
         throw new AuthError('MESSAGE_BLOCKED', 'Message was blocked by a middleware plugin.', 403);
       }
 
