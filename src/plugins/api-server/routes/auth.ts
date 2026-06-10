@@ -14,7 +14,7 @@ export interface AuthRouteDeps {
    * Optional resolver for the identity service. Provided lazily so the auth plugin
    * does not hard-depend on identity — if identity is not loaded, this returns undefined.
    */
-  getIdentityService?: () => { getUser(userId: string): Promise<{ displayName: string } | undefined> } | undefined;
+  getIdentityService?: () => { getUser(userId: string): Promise<{ displayName: string; identities: string[] } | undefined> } | undefined;
 }
 
 /**
@@ -150,16 +150,36 @@ export async function authRoutes(
 
   // GET /me — current auth info, enriched with identity data if available.
   // Identity fields are optional — callers must not assume they are always present.
+  //
+  // identityStatus distinguishes the state of the token's identity linkage:
+  // - 'active'    — userId is set, user record exists, and api:tokenId is in identities[]
+  // - 'orphaned'  — userId is set but user record is missing (admin deleted user)
+  // - 'stale'     — userId is set, user exists, but api:tokenId is not in identities[] (was merged/superseded)
+  // - 'unclaimed' — no userId set (token not yet linked to an identity)
   app.get('/me', async (request) => {
     const { auth } = request;
     const userId = auth.tokenId ? deps.tokenStore.getUserId(auth.tokenId) : undefined;
 
     let displayName: string | null = null;
-    if (userId && deps.getIdentityService) {
-      const identityService = deps.getIdentityService();
-      if (identityService) {
-        const user = await identityService.getUser(userId);
-        displayName = user?.displayName ?? null;
+    let identityStatus: 'active' | 'orphaned' | 'stale' | 'unclaimed' = 'unclaimed';
+
+    if (!userId) {
+      identityStatus = 'unclaimed';
+    } else if (!deps.getIdentityService) {
+      identityStatus = 'orphaned';
+    } else {
+      const svc = deps.getIdentityService();
+      if (!svc) {
+        identityStatus = 'orphaned';
+      } else {
+        const user = await svc.getUser(userId);
+        if (!user) {
+          identityStatus = 'orphaned';
+        } else {
+          displayName = user.displayName;
+          const expectedId = `api:${auth.tokenId}`;
+          identityStatus = user.identities.includes(expectedId) ? 'active' : 'stale';
+        }
       }
     }
 
@@ -171,6 +191,7 @@ export async function authRoutes(
       userId: userId ?? null,
       displayName,
       claimed: !!userId,
+      identityStatus,
     };
   });
 

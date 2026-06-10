@@ -10,6 +10,8 @@ export interface StoredToken {
   refreshDeadline: string;
   lastUsedAt?: string;
   revoked: boolean;
+  /** ISO timestamp when the token was revoked. Used for identity grace period. */
+  revokedAt?: string;
   /** User ID from identity system. Null until user completes /identity/setup. */
   userId?: string;
   /**
@@ -74,4 +76,18 @@ export interface CreateCodeOpts {
   scopes?: string[];
   /** How long the code itself is valid; defaults to 30 minutes. */
   codeTtlMs?: number;
+}
+
+/**
+ * Lightweight record preserved after a token is cleaned up.
+ *
+ * When cleanup() removes a token that had a linked userId, the identitySecret→userId
+ * mapping is kept in a separate index for 30 days. This allows the App to re-link
+ * a new token to the same user even after the original token record is gone.
+ */
+export interface IdentityPreservation {
+  identitySecret: string;
+  userId: string;
+  /** ISO timestamp when this preservation record expires (30 days from creation). */
+  expiresAt: string;
 }

@@ -217,5 +217,143 @@ describe('auth routes', () => {
       expect(body.role).toBe('viewer');
       expect(body.tokenId).toBe(stored.id);
     });
+
+    it('returns identityStatus=unclaimed for JWT with no userId set', async () => {
+      const stored = tokenStore.create({ role: 'member', name: 'unclaimed', expire: '1h' });
+      const jwt = signToken(
+        { sub: stored.id, role: 'member', rfd: Date.now() / 1000 + 86400 },
+        JWT_SECRET,
+        '1h',
+      );
+
+      const response = await server!.app.inject({
+        method: 'GET',
+        url: '/api/v1/auth/me',
+        headers: { authorization: `Bearer ${jwt}` },
+      });
+
+      const body = JSON.parse(response.body);
+      expect(body.claimed).toBe(false);
+      expect(body.identityStatus).toBe('unclaimed');
+      expect(body.userId).toBeNull();
+    });
+  });
+
+  // ─── identityStatus with mock identity service ───
+
+  describe('GET /api/v1/auth/me identityStatus', () => {
+    let identityServer: Awaited<ReturnType<typeof createApiServer>> | null = null;
+    let identityTokenStore: TokenStore;
+    let identityTmpDir: string;
+    let mockGetUser: ReturnType<typeof import('vitest').vi.fn>;
+
+    beforeEach(async () => {
+      identityTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'auth-me-identity-'));
+      const tokensFile = path.join(identityTmpDir, 'tokens.json');
+      identityTokenStore = new TokenStore(tokensFile);
+      await identityTokenStore.load();
+
+      mockGetUser = (await import('vitest')).vi.fn();
+
+      identityServer = await createApiServer({
+        port: 0,
+        host: '127.0.0.1',
+        getSecret: () => SECRET,
+        getJwtSecret: () => JWT_SECRET,
+        tokenStore: identityTokenStore,
+      });
+
+      identityServer.registerPlugin('/api/v1/auth', async (app) => {
+        await authRoutes(app, {
+          tokenStore: identityTokenStore,
+          getJwtSecret: () => JWT_SECRET,
+          getIdentityService: () => ({
+            getUser: mockGetUser,
+          }),
+        });
+      });
+
+      await identityServer.app.ready();
+    });
+
+    afterEach(async () => {
+      if (identityServer) {
+        await identityServer.app.close();
+        identityServer = null;
+      }
+      identityTokenStore.destroy();
+      fs.rmSync(identityTmpDir, { recursive: true, force: true });
+    });
+
+    function makeJwt(store: TokenStore, tokenId: string) {
+      return signToken(
+        { sub: tokenId, role: 'member', rfd: Date.now() / 1000 + 86400 },
+        JWT_SECRET,
+        '1h',
+      );
+    }
+
+    it('returns identityStatus=active when userId set and api:tokenId in identities', async () => {
+      const stored = identityTokenStore.create({ role: 'member', name: 'active', expire: '1h' });
+      identityTokenStore.setUserId(stored.id, 'u_alice');
+      mockGetUser.mockResolvedValue({
+        displayName: 'Alice',
+        identities: [`api:${stored.id}`],
+      });
+
+      const jwt = makeJwt(identityTokenStore, stored.id);
+      const response = await identityServer!.app.inject({
+        method: 'GET',
+        url: '/api/v1/auth/me',
+        headers: { authorization: `Bearer ${jwt}` },
+      });
+
+      const body = JSON.parse(response.body);
+      expect(body.identityStatus).toBe('active');
+      expect(body.claimed).toBe(true);
+      expect(body.displayName).toBe('Alice');
+      expect(body.userId).toBe('u_alice');
+    });
+
+    it('returns identityStatus=orphaned when getUser returns undefined', async () => {
+      const stored = identityTokenStore.create({ role: 'member', name: 'orphaned', expire: '1h' });
+      identityTokenStore.setUserId(stored.id, 'u_deleted');
+      mockGetUser.mockResolvedValue(undefined);
+
+      const jwt = makeJwt(identityTokenStore, stored.id);
+      const response = await identityServer!.app.inject({
+        method: 'GET',
+        url: '/api/v1/auth/me',
+        headers: { authorization: `Bearer ${jwt}` },
+      });
+
+      const body = JSON.parse(response.body);
+      expect(body.identityStatus).toBe('orphaned');
+      expect(body.claimed).toBe(true);
+      expect(body.userId).toBe('u_deleted');
+      expect(body.displayName).toBeNull();
+    });
+
+    it('returns identityStatus=stale when api:tokenId not in identities', async () => {
+      const stored = identityTokenStore.create({ role: 'member', name: 'stale', expire: '1h' });
+      identityTokenStore.setUserId(stored.id, 'u_merged');
+      // User was merged into another account; this token's identity was moved
+      mockGetUser.mockResolvedValue({
+        displayName: 'Merged User',
+        identities: ['api:tok_other', 'telegram:123'],
+      });
+
+      const jwt = makeJwt(identityTokenStore, stored.id);
+      const response = await identityServer!.app.inject({
+        method: 'GET',
+        url: '/api/v1/auth/me',
+        headers: { authorization: `Bearer ${jwt}` },
+      });
+
+      const body = JSON.parse(response.body);
+      expect(body.identityStatus).toBe('stale');
+      expect(body.claimed).toBe(true);
+      expect(body.displayName).toBe('Merged User');
+    });
   });
 });

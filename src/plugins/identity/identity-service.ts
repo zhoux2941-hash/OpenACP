@@ -1,5 +1,5 @@
 import { nanoid } from 'nanoid'
-import { formatIdentityId } from './types.js'
+import { formatIdentityId, parseIdentityId } from './types.js'
 import type { IdentityStore } from './store/identity-store.js'
 import type {
   IdentityService,
@@ -406,5 +406,86 @@ export class IdentityServiceImpl implements IdentityService {
 
   async getUserCount(): Promise<number> {
     return this.store.getUserCount()
+  }
+
+  // ─── Reconciliation ───
+
+  /**
+   * Removes stale API identities from a user.
+   *
+   * Scans the user's `api:*` identities and removes those whose tokenId no longer
+   * exists in the TokenStore. Safety: never removes the last identity, never
+   * touches non-API identities.
+   */
+  async reconcileUser(userId: string, tokenExists: (tokenId: string) => boolean): Promise<number> {
+    const user = await this.store.getUser(userId)
+    if (!user) return 0
+
+    // Only consider API identities, and skip if the user has only one identity
+    const apiIds = user.identities.filter((id) => {
+      const { source } = parseIdentityId(id)
+      return source === 'api'
+    })
+    if (apiIds.length === 0 || user.identities.length <= 1) return 0
+
+    const toRemove: IdentityId[] = []
+    for (const id of apiIds) {
+      const { platformId } = parseIdentityId(id)
+      // platformId is the tokenId for API identities
+      if (!tokenExists(platformId)) {
+        toRemove.push(id)
+      }
+    }
+
+    // Safety: never remove the last identity
+    if (user.identities.length - toRemove.length < 1) {
+      toRemove.pop()
+    }
+
+    if (toRemove.length === 0) return 0
+
+    const now = new Date().toISOString()
+
+    // Delete identity records and source indexes
+    for (const id of toRemove) {
+      const identity = await this.store.getIdentity(id)
+      if (identity) {
+        await this.store.deleteSourceIndex(identity.source, identity.platformId)
+      }
+      await this.store.deleteIdentity(id)
+    }
+
+    // Update user's identity list
+    const updated: UserRecord = {
+      ...user,
+      identities: user.identities.filter((id) => !toRemove.includes(id)),
+      updatedAt: now,
+    }
+    await this.store.putUser(updated)
+
+    this.emitEvent('identity:reconciled', {
+      userId,
+      removedIdentities: toRemove,
+      remainingCount: updated.identities.length,
+    })
+
+    return toRemove.length
+  }
+
+  /**
+   * Reconciles all users by removing stale API identities.
+   * Best-effort: errors on individual users are caught and skipped.
+   */
+  async reconcileAll(tokenExists: (tokenId: string) => boolean): Promise<number> {
+    let total = 0
+    const users = await this.store.listUsers()
+    for (const user of users) {
+      try {
+        total += await this.reconcileUser(user.userId, tokenExists)
+      } catch {
+        // Best-effort — skip users that fail reconciliation
+      }
+    }
+    return total
   }
 }

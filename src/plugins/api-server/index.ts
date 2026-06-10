@@ -297,7 +297,7 @@ function createApiServerPlugin(): OpenACPPlugin {
         tokenStore,
         getJwtSecret: () => jwtSecret,
         // Lazy resolver: identity plugin may not be loaded, so we fetch it on demand
-        getIdentityService: () => ctx.getService<{ getUser(userId: string): Promise<{ displayName: string } | undefined> }>('identity') ?? undefined,
+        getIdentityService: () => ctx.getService<{ getUser(userId: string): Promise<{ displayName: string; identities: string[] } | undefined> }>('identity') ?? undefined,
       }))
       server.registerPlugin('/api/v1/plugins', async (app) => pluginRoutes(app, deps))
       const appConfig = core.configManager.get()
@@ -408,8 +408,17 @@ function createApiServerPlugin(): OpenACPPlugin {
 
       ctx.registerService('api-server', apiService)
 
-      // Periodic token cleanup (every hour)
-      cleanupInterval = setInterval(() => tokenStore.cleanup(), 60 * 60 * 1000)
+      // Periodic token cleanup (every hour) + identity reconciliation
+      cleanupInterval = setInterval(() => {
+        tokenStore.cleanup()
+        // Reconcile stale API identity records after token cleanup
+        const identityService = ctx.getService<{
+          reconcileAll(tokenExists: (tokenId: string) => boolean): Promise<number>
+        }>('identity')
+        if (identityService) {
+          identityService.reconcileAll((tokenId) => tokenStore.get(tokenId) !== undefined).catch(() => {})
+        }
+      }, 60 * 60 * 1000)
 
       // Start on system:ready
       ctx.on(BusEvent.SYSTEM_READY, async () => {

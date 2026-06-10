@@ -83,4 +83,144 @@ describe('TokenStore', () => {
     store.cleanup();
     expect(store.get(token.id)).toBeUndefined();
   });
+
+  // ─── Phase 1: revoke() sets revokedAt ───
+
+  it('revoke() sets revokedAt timestamp', () => {
+    const token = store.create({ role: 'admin', name: 'revoke-ts', expire: '24h' });
+    expect(store.get(token.id)!.revokedAt).toBeUndefined();
+    store.revoke(token.id);
+    const revoked = store.get(token.id)!;
+    expect(revoked.revoked).toBe(true);
+    expect(revoked.revokedAt).toBeDefined();
+    // Should be very recent
+    expect(Date.now() - new Date(revoked.revokedAt!).getTime()).toBeLessThan(5000);
+  });
+
+  // ─── Phase 1: getByIdentitySecretForRelink() ───
+
+  describe('getByIdentitySecretForRelink', () => {
+    it('finds active (non-revoked) token by identitySecret', () => {
+      const token = store.create({ role: 'admin', name: 'active', expire: '24h' });
+      const found = store.getByIdentitySecretForRelink(token.identitySecret);
+      expect(found).toBeDefined();
+      expect(found!.id).toBe(token.id);
+    });
+
+    it('finds recently-revoked token within 24h grace period', () => {
+      const token = store.create({ role: 'admin', name: 'revoked-grace', expire: '24h' });
+      store.setUserId(token.id, 'u_testuser');
+      store.revoke(token.id);
+      // revokedAt is just now — well within 24h grace
+      const found = store.getByIdentitySecretForRelink(token.identitySecret);
+      expect(found).toBeDefined();
+      expect(found!.id).toBe(token.id);
+      expect(found!.revoked).toBe(true);
+    });
+
+    it('rejects revoked token past 24h grace period', () => {
+      const token = store.create({ role: 'admin', name: 'revoked-expired', expire: '24h' });
+      store.setUserId(token.id, 'u_testuser');
+      store.revoke(token.id);
+      // Backdate revokedAt to 25 hours ago
+      const stored = store.get(token.id)!;
+      stored.revokedAt = new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString();
+      const found = store.getByIdentitySecretForRelink(token.identitySecret);
+      expect(found).toBeUndefined();
+    });
+
+    it('rejects revoked token with no linked userId', () => {
+      const token = store.create({ role: 'admin', name: 'no-user', expire: '24h' });
+      // Never called setUserId — no identity linked
+      store.revoke(token.id);
+      const found = store.getByIdentitySecretForRelink(token.identitySecret);
+      expect(found).toBeUndefined();
+    });
+
+    it('returns undefined for unknown identitySecret', () => {
+      expect(store.getByIdentitySecretForRelink('deadbeef'.repeat(4))).toBeUndefined();
+    });
+  });
+
+  // ─── Phase 2: cleanup preservation ───
+
+  describe('cleanup preservation', () => {
+    it('preserves identitySecret→userId when cleaning up a linked token', () => {
+      const token = store.create({ role: 'admin', name: 'linked', expire: '24h' });
+      store.setUserId(token.id, 'u_preserved');
+      const secret = token.identitySecret;
+      // Force token past refresh deadline
+      const stored = store.get(token.id)!;
+      stored.refreshDeadline = new Date(Date.now() - 1000).toISOString();
+      store.cleanup();
+      // Token record should be gone
+      expect(store.get(token.id)).toBeUndefined();
+      // But preserved mapping should exist
+      expect(store.getPreservedUserId(secret)).toBe('u_preserved');
+    });
+
+    it('does NOT preserve tokens without userId', () => {
+      const token = store.create({ role: 'admin', name: 'unlinked', expire: '24h' });
+      const secret = token.identitySecret;
+      const stored = store.get(token.id)!;
+      stored.refreshDeadline = new Date(Date.now() - 1000).toISOString();
+      store.cleanup();
+      expect(store.get(token.id)).toBeUndefined();
+      expect(store.getPreservedUserId(secret)).toBeUndefined();
+    });
+
+    it('purges expired preservation records (>30 days)', () => {
+      const token = store.create({ role: 'admin', name: 'old-preserved', expire: '24h' });
+      store.setUserId(token.id, 'u_old');
+      const secret = token.identitySecret;
+      const stored = store.get(token.id)!;
+      stored.refreshDeadline = new Date(Date.now() - 1000).toISOString();
+      store.cleanup();
+      expect(store.getPreservedUserId(secret)).toBe('u_old');
+      // Manually backdate the preservation record to 31 days ago
+      const record = (store as any).preservedIdentities.get(secret);
+      record.expiresAt = new Date(Date.now() - 31 * 24 * 60 * 60 * 1000).toISOString();
+      // Run cleanup again to purge expired records
+      store.cleanup();
+      expect(store.getPreservedUserId(secret)).toBeUndefined();
+    });
+
+    it('resolveIdentitySecret finds preserved identity after token cleanup', () => {
+      const token = store.create({ role: 'admin', name: 'resolve-test', expire: '24h' });
+      store.setUserId(token.id, 'u_resolved');
+      const secret = token.identitySecret;
+      const stored = store.get(token.id)!;
+      stored.refreshDeadline = new Date(Date.now() - 1000).toISOString();
+      store.cleanup();
+      // Token is gone but resolveIdentitySecret should find the preserved mapping
+      const result = store.resolveIdentitySecret(secret);
+      expect(result).toBeDefined();
+      expect(result!.userId).toBe('u_resolved');
+      expect(result!.id).toMatch(/^preserved:/);
+    });
+
+    it('resolveIdentitySecret prefers live token over preserved', () => {
+      const token = store.create({ role: 'admin', name: 'live', expire: '24h' });
+      store.setUserId(token.id, 'u_live');
+      const secret = token.identitySecret;
+      const result = store.resolveIdentitySecret(secret);
+      expect(result).toBeDefined();
+      expect(result!.id).toBe(token.id); // live token ID, not preserved:...
+      expect(result!.userId).toBe('u_live');
+    });
+
+    it('preservedIdentities survive save/load round-trip', async () => {
+      const token = store.create({ role: 'admin', name: 'persist-preserved', expire: '24h' });
+      store.setUserId(token.id, 'u_persist');
+      const secret = token.identitySecret;
+      const stored = store.get(token.id)!;
+      stored.refreshDeadline = new Date(Date.now() - 1000).toISOString();
+      store.cleanup();
+      await store.flush();
+      // Load into a new store
+      const store2 = new TokenStore(join(tmpDir, 'tokens.json'));
+      await store2.load();
+      expect(store2.getPreservedUserId(secret)).toBe('u_persist');
+    });
+  });
 });

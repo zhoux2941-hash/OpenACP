@@ -167,4 +167,30 @@ export interface IdentityService {
   ): Promise<{ found: boolean; platformId?: string; platformUsername?: string }>
 
   getUserCount(): Promise<number>
+
+  // === Reconciliation ===
+
+  /**
+   * Removes stale API identities from a user.
+   *
+   * Scans the user's `api:*` identities and removes those whose tokenId no longer
+   * exists in the TokenStore (as determined by the `tokenExists` callback).
+   *
+   * Safety invariants:
+   * - Never removes the last identity (would leave a ghost user).
+   * - Never touches non-API identities (telegram, discord, etc.).
+   *
+   * @param tokenExists - Callback that returns true if a tokenId still exists in the store.
+   * @returns The number of identities removed.
+   */
+  reconcileUser(userId: string, tokenExists: (tokenId: string) => boolean): Promise<number>
+
+  /**
+   * Reconciles all users by removing stale API identities.
+   * Best-effort: errors on individual users are caught and logged.
+   *
+   * @param tokenExists - Callback that returns true if a tokenId still exists in the store.
+   * @returns The total number of identities removed across all users.
+   */
+  reconcileAll(tokenExists: (tokenId: string) => boolean): Promise<number>
 }

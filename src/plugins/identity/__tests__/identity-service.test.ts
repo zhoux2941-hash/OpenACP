@@ -537,4 +537,112 @@ describe('IdentityServiceImpl', () => {
       expect(await service.getUserCount()).toBe(1)
     })
   })
+
+  // ─── Reconciliation ───
+
+  describe('reconcileUser()', () => {
+    it('removes stale API identities whose tokens no longer exist', async () => {
+      const { user } = await service.createUserWithIdentity({
+        displayName: 'Alice',
+        source: 'api',
+        platformId: 'tok_live',
+      })
+      // Add two more API identities (simulating re-links)
+      await service.createIdentity(user.userId, { source: 'api', platformId: 'tok_dead1' })
+      await service.createIdentity(user.userId, { source: 'api', platformId: 'tok_dead2' })
+
+      const updatedUser = await service.getUser(user.userId)
+      expect(updatedUser!.identities).toHaveLength(3)
+
+      // Only tok_live exists in the token store
+      const removed = await service.reconcileUser(user.userId, (id) => id === 'tok_live')
+      expect(removed).toBe(2)
+
+      const reconciled = await service.getUser(user.userId)
+      expect(reconciled!.identities).toHaveLength(1)
+      expect(reconciled!.identities[0]).toContain('tok_live')
+    })
+
+    it('never removes the last identity', async () => {
+      const { user } = await service.createUserWithIdentity({
+        displayName: 'Alice',
+        source: 'api',
+        platformId: 'tok_gone',
+      })
+
+      // The only token doesn't exist in the store
+      const removed = await service.reconcileUser(user.userId, () => false)
+      expect(removed).toBe(0)
+
+      const reconciled = await service.getUser(user.userId)
+      expect(reconciled!.identities).toHaveLength(1)
+    })
+
+    it('does NOT remove non-API identities', async () => {
+      const { user } = await service.createUserWithIdentity({
+        displayName: 'Alice',
+        source: 'telegram',
+        platformId: '123',
+      })
+      await service.createIdentity(user.userId, { source: 'api', platformId: 'tok_dead' })
+
+      const removed = await service.reconcileUser(user.userId, () => false)
+      expect(removed).toBe(1) // only the API identity removed
+
+      const reconciled = await service.getUser(user.userId)
+      expect(reconciled!.identities).toHaveLength(1)
+      expect(reconciled!.identities[0]).toContain('telegram:')
+    })
+
+    it('emits identity:reconciled event with removed identities', async () => {
+      const events: Array<[string, unknown]> = []
+      const svc = new IdentityServiceImpl(store, (event, payload) => events.push([event, payload]))
+
+      const { user } = await svc.createUserWithIdentity({
+        displayName: 'Alice',
+        source: 'api',
+        platformId: 'tok_live',
+      })
+      await svc.createIdentity(user.userId, { source: 'api', platformId: 'tok_dead' })
+      events.length = 0 // clear creation events
+
+      await svc.reconcileUser(user.userId, (id) => id === 'tok_live')
+
+      const reconcileEvent = events.find(([e]) => e === 'identity:reconciled')
+      expect(reconcileEvent).toBeDefined()
+      expect((reconcileEvent![1] as any).userId).toBe(user.userId)
+      expect((reconcileEvent![1] as any).removedIdentities).toHaveLength(1)
+      expect((reconcileEvent![1] as any).remainingCount).toBe(1)
+    })
+
+    it('returns 0 for unknown user', async () => {
+      const removed = await service.reconcileUser('u_nonexistent', () => false)
+      expect(removed).toBe(0)
+    })
+  })
+
+  describe('reconcileAll()', () => {
+    it('reconciles across multiple users', async () => {
+      const { user: u1 } = await service.createUserWithIdentity({
+        displayName: 'Alice',
+        source: 'api',
+        platformId: 'tok_a1',
+      })
+      await service.createIdentity(u1.userId, { source: 'api', platformId: 'tok_a2' })
+
+      const { user: u2 } = await service.createUserWithIdentity({
+        displayName: 'Bob',
+        source: 'api',
+        platformId: 'tok_b1',
+      })
+      await service.createIdentity(u2.userId, { source: 'api', platformId: 'tok_b2' })
+
+      // Only tok_a1 and tok_b1 exist
+      const total = await service.reconcileAll((id) => id === 'tok_a1' || id === 'tok_b1')
+      expect(total).toBe(2)
+
+      expect((await service.getUser(u1.userId))!.identities).toHaveLength(1)
+      expect((await service.getUser(u2.userId))!.identities).toHaveLength(1)
+    })
+  })
 })

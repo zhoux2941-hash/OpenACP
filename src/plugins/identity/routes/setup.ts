@@ -8,7 +8,11 @@ interface SetupDeps {
     | {
         getUserId(tokenId: string): string | undefined
         setUserId(tokenId: string, userId: string): void
-        getByIdentitySecret(secret: string): { id: string } | undefined
+        getByIdentitySecret(secret: string): { id: string; userId?: string } | undefined
+        /** Grace-period-aware lookup for re-linking (Phase 1). Falls back to getByIdentitySecret. */
+        getByIdentitySecretForRelink?(secret: string): { id: string; userId?: string } | undefined
+        /** Unified resolution: live tokens → preserved index (Phase 2). Preferred over the above. */
+        resolveIdentitySecret?(secret: string): { id: string; userId?: string } | undefined
       }
     | undefined
 }
@@ -25,14 +29,20 @@ const linkCodes = new Map<string, { userId: string; expiresAt: number }>()
 /**
  * Registers identity setup routes under the plugin's prefix (e.g. /api/v1/identity).
  *
- * POST /setup — first-time identity claim for API token holders.
+ * POST /setup — identity claim or continuation for API token holders.
  * POST /link-code — generate a one-time code to link a second device/token.
  *
+ * Continuation vs fresh claim:
+ * - Paths 1, 2, 3 → **continuation** (token re-linked to existing user). Response includes `mode: 'continuation'`.
+ * - Path 4 → **fresh claim** (new user created). Response includes `mode: 'fresh'`.
+ *
  * Five paths for POST /setup (checked in priority order):
- * 1. Token already linked → idempotent return of existing user.
- * 2. identitySecret → re-link new token to existing user (reconnect flow).
- * 3. linkCode → link to existing user via short-lived link code (multi-device).
- * 4. displayName → create new user (first-time setup).
+ * 1. Token already linked → idempotent return of existing user (continuation).
+ * 2. identitySecret → re-link new token to existing user via resolution chain (continuation).
+ *    Resolution order: resolveIdentitySecret > getByIdentitySecretForRelink > getByIdentitySecret.
+ *    On failure: 401 with `continuationFailed: true` and `reason` code.
+ * 3. linkCode → link to existing user via short-lived link code (continuation).
+ * 4. displayName → create new user (fresh claim).
  * 5. else → 400 Bad Request.
  */
 export function registerSetupRoutes(app: FastifyInstance, deps: SetupDeps): void {
@@ -46,7 +56,7 @@ export function registerSetupRoutes(app: FastifyInstance, deps: SetupDeps): void
     const existingUserId = tokenStore?.getUserId?.(auth.tokenId)
     if (existingUserId) {
       const user = await service.getUser(existingUserId)
-      if (user) return user
+      if (user) return { ...user, mode: 'continuation' }
     }
 
     const body = request.body as any
@@ -54,21 +64,38 @@ export function registerSetupRoutes(app: FastifyInstance, deps: SetupDeps): void
     // Path 2: re-link via identitySecret — silent reconnect flow.
     // The App holds the old token's identitySecret and sends it to link the
     // new token to the same user without requiring manual re-setup.
+    //
+    // Resolution chain (prefer the richest resolver available):
+    // 1. resolveIdentitySecret — live tokens + preserved index (Phase 2)
+    // 2. getByIdentitySecretForRelink — live + grace-period revoked (Phase 1)
+    // 3. getByIdentitySecret — live tokens only (backward compat)
     if (body?.identitySecret) {
-      const oldToken = tokenStore?.getByIdentitySecret(body.identitySecret as string)
+      const resolver = tokenStore?.resolveIdentitySecret
+        ?? tokenStore?.getByIdentitySecretForRelink
+        ?? tokenStore?.getByIdentitySecret
+      const oldToken = resolver?.call(tokenStore, body.identitySecret as string)
       if (!oldToken) {
-        return reply.status(401).send({ error: 'Invalid identity secret' })
+        return reply.status(401).send({
+          error: 'Invalid identity secret',
+          continuationFailed: true,
+          reason: 'secret_not_found',
+        })
       }
-      const userId = tokenStore?.getUserId(oldToken.id)
+      const userId = oldToken.userId ?? tokenStore?.getUserId(oldToken.id)
       if (!userId) {
-        return reply.status(401).send({ error: 'No identity linked to this secret' })
+        return reply.status(401).send({
+          error: 'No identity linked to this secret',
+          continuationFailed: true,
+          reason: 'no_linked_identity',
+        })
       }
       await service.createIdentity(userId, {
         source: 'api',
         platformId: auth.tokenId as string,
       })
       tokenStore?.setUserId?.(auth.tokenId as string, userId)
-      return service.getUser(userId)
+      const user = await service.getUser(userId)
+      return { ...user, mode: 'continuation' }
     }
 
     // Path 3: link-code — multi-device linking.
@@ -86,7 +113,8 @@ export function registerSetupRoutes(app: FastifyInstance, deps: SetupDeps): void
       })
 
       tokenStore?.setUserId?.(auth.tokenId as string, entry.userId)
-      return service.getUser(entry.userId)
+      const user = await service.getUser(entry.userId)
+      return { ...user, mode: 'continuation' }
     }
 
     // Path 4: new user — displayName required, username optional
@@ -117,7 +145,7 @@ export function registerSetupRoutes(app: FastifyInstance, deps: SetupDeps): void
     })
 
     tokenStore?.setUserId?.(auth.tokenId as string, user.userId)
-    return user
+    return { ...user, mode: 'fresh' }
   })
 
   // POST /link-code — generate a one-time code so another token can link to this user.

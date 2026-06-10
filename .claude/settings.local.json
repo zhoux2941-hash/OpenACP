@@ -1,0 +1,16 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python3:*)",
+      "Bash(mkdir -p \"C:/Users/123/.claude/plans\")",
+      "Bash(\"C:/Users/123/.claude/plans/transient-zooming-yeti-agent-a5e354e29e5a1f5c9.md\")",
+      "Bash(/tmp/write_plan.py:*)",
+      "Read(//d/c/Users/123/.claude/plans/**)",
+      "Bash(echo HOME=$HOME)",
+      "Bash(pnpm vitest:*)",
+      "Bash(npx vitest:*)",
+      "Bash(pnpm install:*)",
+      "Bash(pnpm build:*)"
+    ]
+  }
+}

@@ -1,11 +1,21 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
-import type { StoredToken, CreateTokenOpts, StoredCode, CreateCodeOpts } from './types.js';
+import type { StoredToken, CreateTokenOpts, StoredCode, CreateCodeOpts, IdentityPreservation } from './types.js';
 
 // After this window expires the token can no longer be refreshed and the user must re-authenticate.
 // 7 days is a deliberate balance: long enough that a session-idle app does not surprise the user,
 // short enough that a stolen token has a bounded blast radius.
 const REFRESH_DEADLINE_MS = 7 * 24 * 60 * 60 * 1000;
+
+// After revocation, the identitySecret remains usable for re-linking for this duration.
+// This decouples credential revocation from identity loss: the App has time to obtain
+// a new token and re-link via the old identitySecret before it becomes permanently invalid.
+const IDENTITY_GRACE_PERIOD_MS = 24 * 60 * 60 * 1000;
+
+// After a token is cleaned up (past refresh deadline), its identitySecret→userId mapping
+// is preserved in a separate lightweight index for this duration. This covers the case where
+// the App hasn't re-linked before the token expires entirely.
+const IDENTITY_PRESERVATION_MS = 30 * 24 * 60 * 60 * 1000;
 
 function generateTokenId(): string {
   return `tok_${randomBytes(12).toString('hex')}`;
@@ -30,12 +40,57 @@ export function parseDuration(duration: string): number {
 }
 
 /**
- * Persists JWT tokens and one-time authorization codes to a JSON file.
+ * Persists JWT tokens, one-time authorization codes, and identity preservation records to a JSON file.
+ *
+ * ## Two Lifecycles
+ *
+ * This store manages two independent lifecycles that must not be conflated:
+ *
+ * 1. **Credential lifecycle** — how long a JWT can be used/refreshed:
+ *    - Token is valid until its `exp` claim (typically 1h–24h).
+ *    - After expiry, the JWT can be refreshed via `POST /auth/refresh` until
+ *      `refreshDeadline` (7 days from creation).
+ *    - After the refresh deadline, the credential is dead — the user must re-authenticate.
+ *    - Revocation (`revoke()`) immediately invalidates the credential.
+ *
+ * 2. **Identity lifecycle** — how long the App can prove continuity of identity:
+ *    - Each token has an `identitySecret` (32-hex), returned only at creation time.
+ *    - The App stores this secret and uses it in `POST /identity/setup` to re-link
+ *      a new token to the same user without manual re-setup.
+ *    - **Grace period** (24h): after revocation, the identitySecret remains usable for
+ *      re-linking via `getByIdentitySecretForRelink()`. This decouples credential
+ *      revocation from identity loss.
+ *    - **Preservation** (30 days): after `cleanup()` removes a token past its refresh
+ *      deadline, the `identitySecret→userId` mapping is preserved in a separate
+ *      lightweight index. `resolveIdentitySecret()` checks both live tokens and
+ *      preserved mappings.
+ *
+ * ## Identity Secret Resolution Chain
+ *
+ * When the identity plugin needs to re-link a new token via an old identitySecret,
+ * it should prefer the richest resolver available:
+ *
+ * 1. `resolveIdentitySecret()` — checks live tokens (including grace-period revoked)
+ *    then preserved mappings (post-cleanup, within 30 days).
+ * 2. `getByIdentitySecretForRelink()` — checks live tokens + grace-period revoked only.
+ * 3. `getByIdentitySecret()` — checks live (non-revoked) tokens only.
+ *
+ * Methods 2 and 3 exist for backward compatibility with older token stores.
+ *
+ * ## Cleanup Behavior
+ *
+ * `cleanup()` runs hourly and:
+ * - Removes tokens past their `refreshDeadline`.
+ * - Before removing a token with a linked `userId`, saves its `identitySecret→userId`
+ *   to the preservation index (30-day expiry).
+ * - Purges expired preservation records.
+ * - Removes expired/used authorization codes.
  *
  * Revocation is flag-based: tokens are marked `revoked: true` rather than deleted,
  * so the auth middleware can distinguish a revoked token from an unknown one.
- * Periodic cleanup (via `cleanup()`) removes tokens past their refresh deadline
- * and expired/used codes to prevent unbounded file growth.
+ * Revoked tokens are retained until `cleanup()` removes them.
+ *
+ * ## Persistence
  *
  * Saves are asynchronous and coalesced: concurrent mutations schedule a single write
  * to avoid thundering-herd disk I/O under bursty auth traffic.
@@ -43,6 +98,7 @@ export function parseDuration(duration: string): number {
 export class TokenStore {
   private tokens = new Map<string, StoredToken>();
   private codes = new Map<string, StoredCode>();
+  private preservedIdentities = new Map<string, IdentityPreservation>();
   private savePromise: Promise<void> | null = null;
   private savePending = false;
 
@@ -52,9 +108,9 @@ export class TokenStore {
   async load(): Promise<void> {
     try {
       const data = await readFile(this.filePath, 'utf-8');
-      let parsed: { tokens: StoredToken[]; codes?: StoredCode[] };
+      let parsed: { tokens: StoredToken[]; codes?: StoredCode[]; preservedIdentities?: IdentityPreservation[] };
       try {
-        parsed = JSON.parse(data) as { tokens: StoredToken[]; codes?: StoredCode[] };
+        parsed = JSON.parse(data) as { tokens: StoredToken[]; codes?: StoredCode[]; preservedIdentities?: IdentityPreservation[] };
       } catch {
         console.warn(`[TokenStore] Failed to parse ${this.filePath} — retaining existing tokens`);
         return;
@@ -75,10 +131,15 @@ export class TokenStore {
       for (const code of parsed.codes ?? []) {
         this.codes.set(code.code, code);
       }
+      this.preservedIdentities.clear();
+      for (const record of parsed.preservedIdentities ?? []) {
+        this.preservedIdentities.set(record.identitySecret, record);
+      }
     } catch {
       // File does not exist yet — start with empty store
       this.tokens.clear();
       this.codes.clear();
+      this.preservedIdentities.clear();
     }
   }
 
@@ -86,6 +147,7 @@ export class TokenStore {
     const data = {
       tokens: Array.from(this.tokens.values()),
       codes: Array.from(this.codes.values()),
+      preservedIdentities: Array.from(this.preservedIdentities.values()),
     };
     await writeFile(this.filePath, JSON.stringify(data, null, 2), 'utf-8');
   }
@@ -139,6 +201,7 @@ export class TokenStore {
     const token = this.tokens.get(id);
     if (token) {
       token.revoked = true;
+      token.revokedAt = new Date().toISOString();
       this.scheduleSave();
     }
   }
@@ -220,6 +283,64 @@ export class TokenStore {
   }
 
   /**
+   * Looks up a token by its identity secret for the re-link flow.
+   *
+   * Unlike getByIdentitySecret(), this method also returns recently-revoked tokens
+   * (within the 24-hour grace period) that had a linked identity. This decouples
+   * credential revocation from identity loss — the App has time to obtain a new
+   * token and re-link via the old identitySecret.
+   */
+  getByIdentitySecretForRelink(secret: string): StoredToken | undefined {
+    const now = Date.now();
+    for (const token of this.tokens.values()) {
+      if (token.identitySecret !== secret) continue;
+      if (!token.revoked) return token;
+      // Revoked token: allow within grace period only if identity was linked
+      if (token.revokedAt && token.userId &&
+          now - new Date(token.revokedAt).getTime() <= IDENTITY_GRACE_PERIOD_MS) {
+        return token;
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * Looks up a preserved userId from the identity preservation index.
+   *
+   * After cleanup() removes a token past its refresh deadline, the identitySecret→userId
+   * mapping is preserved for 30 days. This covers the case where the App hasn't re-linked
+   * before the token expires entirely.
+   */
+  getPreservedUserId(identitySecret: string): string | undefined {
+    const record = this.preservedIdentities.get(identitySecret);
+    if (!record) return undefined;
+    if (new Date(record.expiresAt).getTime() < Date.now()) {
+      this.preservedIdentities.delete(identitySecret);
+      return undefined;
+    }
+    return record.userId;
+  }
+
+  /**
+   * Unified identity secret resolution chain.
+   *
+   * Checks in order:
+   * 1. Live tokens (including grace-period revoked via getByIdentitySecretForRelink)
+   * 2. Preserved mappings (post-cleanup, within 30 days via getPreservedUserId)
+   *
+   * Returns the token info with userId, or undefined if the secret is unknown/expired.
+   * For preserved entries, returns a synthetic id (`preserved:...`) since the original
+   * token record no longer exists.
+   */
+  resolveIdentitySecret(secret: string): { id: string; userId?: string } | undefined {
+    const live = this.getByIdentitySecretForRelink(secret);
+    if (live) return { id: live.id, userId: live.userId };
+    const userId = this.getPreservedUserId(secret);
+    if (userId) return { id: `preserved:${secret.slice(0, 8)}`, userId };
+    return undefined;
+  }
+
+  /**
    * Generates a one-time authorization code that can be exchanged for a JWT.
    *
    * Used for the CLI login flow: the server emits a code that the user copies into
@@ -287,12 +408,31 @@ export class TokenStore {
    * Called on a 1-hour interval from the plugin setup to prevent unbounded file growth.
    * Tokens within their refresh deadline are retained even if revoked, so that the
    * "token revoked" error can be returned instead of "token unknown".
+   *
+   * Before deleting a token with a linked userId, its identitySecret→userId mapping is
+   * preserved in a separate index for 30 days (IDENTITY_PRESERVATION_MS). This allows
+   * the App to re-link a new token to the same user even after the original token
+   * record is cleaned up.
    */
   cleanup(): void {
     const now = Date.now();
     for (const [id, token] of this.tokens) {
       if (new Date(token.refreshDeadline).getTime() < now) {
+        // Preserve identitySecret→userId mapping before deleting the token
+        if (token.userId && token.identitySecret) {
+          this.preservedIdentities.set(token.identitySecret, {
+            identitySecret: token.identitySecret,
+            userId: token.userId,
+            expiresAt: new Date(now + IDENTITY_PRESERVATION_MS).toISOString(),
+          });
+        }
         this.tokens.delete(id);
+      }
+    }
+    // Purge expired preservation records
+    for (const [secret, record] of this.preservedIdentities) {
+      if (new Date(record.expiresAt).getTime() < now) {
+        this.preservedIdentities.delete(secret);
       }
     }
     for (const [code, stored] of this.codes) {

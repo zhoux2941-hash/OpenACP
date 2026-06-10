@@ -134,6 +134,7 @@ describe('POST /identity/setup', () => {
     const body = JSON.parse(response.body)
     expect(body.displayName).toBe('Alice')
     expect(body.userId).toBe(user.userId)
+    expect(body.mode).toBe('continuation')
 
     // New token must now be associated with the same user
     expect(tokenStore.getUserId(newToken.id)).toBe(user.userId)
@@ -152,6 +153,8 @@ describe('POST /identity/setup', () => {
     expect(response.statusCode).toBe(401)
     const body = JSON.parse(response.body)
     expect(body.error).toMatch(/invalid identity secret/i)
+    expect(body.continuationFailed).toBe(true)
+    expect(body.reason).toBe('secret_not_found')
   })
 
   it('returns 401 if matching token has no linked identity', async () => {
@@ -169,6 +172,8 @@ describe('POST /identity/setup', () => {
     expect(response.statusCode).toBe(401)
     const body = JSON.parse(response.body)
     expect(body.error).toMatch(/no identity linked/i)
+    expect(body.continuationFailed).toBe(true)
+    expect(body.reason).toBe('no_linked_identity')
   })
 
   // ─── Path 1: idempotent already-linked ───
@@ -194,6 +199,7 @@ describe('POST /identity/setup', () => {
     const body = JSON.parse(response.body)
     expect(body.userId).toBe(user.userId)
     expect(body.displayName).toBe('Bob') // unchanged — idempotent
+    expect(body.mode).toBe('continuation')
 
     // User count must not have changed
     expect(await identityService.getUserCount()).toBe(1)
@@ -216,6 +222,7 @@ describe('POST /identity/setup', () => {
     expect(body.displayName).toBe('Carol')
     expect(body.username).toBe('carol')
     expect(body.userId).toMatch(/^u_/)
+    expect(body.mode).toBe('fresh')
 
     // username lookup must work
     const fetched = await identityService.getUserByUsername('carol')
@@ -237,6 +244,7 @@ describe('POST /identity/setup', () => {
     const body = JSON.parse(response.body)
     expect(body.displayName).toBe('Dave')
     expect(body.username).toBeUndefined()
+    expect(body.mode).toBe('fresh')
   })
 
   // ─── Path 5: 400 fallback ───
@@ -254,5 +262,36 @@ describe('POST /identity/setup', () => {
     expect(response.statusCode).toBe(400)
     const body = JSON.parse(response.body)
     expect(body.error).toMatch(/displayName/i)
+  })
+
+  // ─── Integration: revoked token re-link via grace period ───
+
+  it('re-links via identitySecret even when old token is revoked (within 24h grace)', async () => {
+    // Set up: old token with a linked user, then revoke it
+    const { stored: oldToken } = makeToken('old-revoked')
+    const { user } = await identityService.createUserWithIdentity({
+      displayName: 'Grace',
+      source: 'api',
+      platformId: oldToken.id,
+    })
+    tokenStore.setUserId(oldToken.id, user.userId)
+    tokenStore.revoke(oldToken.id)
+
+    // New token
+    const { stored: newToken, jwt: newJwt } = makeToken('new-after-revoke')
+
+    const response = await server.app.inject({
+      method: 'POST',
+      url: '/api/v1/identity/setup',
+      headers: { authorization: `Bearer ${newJwt}` },
+      payload: { identitySecret: oldToken.identitySecret },
+    })
+
+    expect(response.statusCode).toBe(200)
+    const body = JSON.parse(response.body)
+    expect(body.displayName).toBe('Grace')
+    expect(body.userId).toBe(user.userId)
+    expect(body.mode).toBe('continuation')
+    expect(tokenStore.getUserId(newToken.id)).toBe(user.userId)
   })
 })
